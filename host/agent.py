@@ -15,6 +15,7 @@ ENV = pathlib.Path("/etc/graphite")
 NAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
 FILES = re.compile(r"^(compose\.yaml|traefik\.yml|values|files/[A-Za-z0-9._-]+)$")
 HOST_ACCESS = {"console", "edge", "backup"}
+HOST_MOUNTS = {("maat", "worker"): {"/srv/maat-judge/run": True, "/srv/maat-judge/jobs": False}}
 HOST_SETTINGS = (
     "privileged", "pid", "ipc", "uts", "userns_mode", "network_mode", "cgroup", "cgroup_parent",
     "cap_add", "devices", "device_cgroup_rules", "volumes_from", "sysctls", "ports", "build", "env_file",
@@ -86,6 +87,11 @@ def inside(path):
     return isinstance(path, str) and path.startswith("./") and ".." not in pathlib.PurePosixPath(path).parts
 
 
+def host_mount(name, service_name, volume):
+    read_only = HOST_MOUNTS.get((name, service_name), {}).get(volume.get("source"))
+    return read_only is not None and volume.get("target") == volume.get("source") and (volume.get("read_only") or not read_only)
+
+
 def compose_problems(name, text):
     try:
         compose = json.loads(text)
@@ -98,7 +104,7 @@ def compose_problems(name, text):
         if any(option != "no-new-privileges:true" for option in service.get("security_opt") or []):
             problems.append(f"{where}.security_opt")
         for volume in service.get("volumes") or []:
-            if volume.get("type") not in ("volume", "bind", "tmpfs") or (volume.get("type") == "bind" and not inside(volume.get("source"))):
+            if volume.get("type") not in ("volume", "bind", "tmpfs") or (volume.get("type") == "bind" and not inside(volume.get("source")) and not host_mount(name, service_name, volume)):
                 problems.append(f"{where}.volumes {volume.get('source')}")
     for key in ("configs", "secrets"):
         for entry_name, entry in (compose.get(key) or {}).items():
