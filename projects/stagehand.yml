@@ -1,8 +1,8 @@
 slug: stagehand
 kind: project
 name: Stagehand
-summary: 'Runs a Lian Li case from backstage: synced, animated lyrics or a now-watching card on the 9.2-inch
-  case screen, plus one switch for every RGB light and one for every screen.
+summary: 'Amr''s own app for running a Lian Li case: synced lyrics on the case screen, plus its lights,
+  fans and screens. Tuned to Amr''s setup and open source for anyone to adapt.
 
   '
 tags:
