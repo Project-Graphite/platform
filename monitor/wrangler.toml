@@ -7,7 +7,7 @@ crons = ["* * * * *"]
 
 [[kv_namespaces]]
 binding = "STATE"
-id = ""
+id = "a6c2137b1d4f434f836b6fc8081c98b2"
 
 [[send_email]]
 name = "MAIL"
