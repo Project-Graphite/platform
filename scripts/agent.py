@@ -24,7 +24,7 @@ def send(payload, attempts=6):
             },
         )
         try:
-            with urllib.request.urlopen(request, timeout=660) as response:
+            with urllib.request.urlopen(request, timeout=900 if payload.get("action") == "overlap" else 660) as response:
                 return json.load(response)["output"]
         except urllib.error.HTTPError as error:
             raise SystemExit(f"error: {payload['name']}: {json.loads(error.read() or b'{}').get('error', error.reason)}") from error

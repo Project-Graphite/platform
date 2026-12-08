@@ -11,10 +11,14 @@ if [ ! -f "$env" ]; then
   touch secrets.env
   chmod 600 secrets.env
 fi
-set --
-if [ -f values ]; then
-  set -- --env-file values
+if [ "${2:-}" = overlap ]; then
+  python3 /srv/graphite/bin/agent.py overlap "$name"
+else
+  set --
+  if [ -f values ]; then
+    set -- --env-file values
+  fi
+  docker compose -p "$name" "$@" --env-file "$env" up -d --wait --wait-timeout 300 --remove-orphans
 fi
-docker compose -p "$name" "$@" --env-file "$env" up -d --wait --wait-timeout 300 --remove-orphans
 touch .applied
 docker image prune -af --filter until=24h >/dev/null || echo "graphite-up: image prune failed" >&2

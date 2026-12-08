@@ -17,9 +17,11 @@
         "command": {"type": "string", "minLength": 1}
       }
     },
-    "health": {"type": "string", "pattern": "^/"}
+    "health": {"type": "string", "pattern": "^/"},
+    "rollout": {"const": "overlap"}
   },
+  "dependentRequired": {"rollout": ["health"]},
   "if": {"properties": {"kind": {"const": "pages"}}},
-  "then": {"required": ["source"]},
+  "then": {"required": ["source"], "not": {"required": ["rollout"]}},
   "else": {"not": {"required": ["source"]}}
 }
