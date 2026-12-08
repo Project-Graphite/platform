@@ -32,3 +32,10 @@ experimental:
 
 log:
   level: INFO
+
+accessLog:
+  format: json
+  filters:
+    statusCodes: ["500-599"]
+    retryAttempts: true
+    minDuration: "2s"

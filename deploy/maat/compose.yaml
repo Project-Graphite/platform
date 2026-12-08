@@ -88,9 +88,11 @@ services:
     stop_grace_period: 30s
     healthcheck:
       test: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping').ok"]
-      interval: 10s
+      interval: 5m
       timeout: 10s
       retries: 10
+      start_period: 2m
+      start_interval: 5s
     deploy:
       resources:
         limits: {cpus: "0.5", memory: 512M}
