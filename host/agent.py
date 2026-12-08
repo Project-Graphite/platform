@@ -124,9 +124,16 @@ def route_problems(name, text):
         http = json.loads(text)["http"]
     except (ValueError, KeyError, TypeError):
         return ["the route is not the JSON deploy.py renders"]
-    problems = [f"route {key}" for key in http if key not in ("routers", "services")]
+    problems = [f"route {key}" for key in http if key not in ("routers", "services", "middlewares")]
+    retry = f"{name}-retry"
+    if http.get("middlewares", {}) not in ({}, {retry: {"retry": {"attempts": 2, "initialInterval": "100ms"}}}):
+        problems.append("route middlewares")
     for router_name, router in http.get("routers", {}).items():
-        if set(router) - {"rule", "entryPoints", "service", "tls"} or not RULE.match(router.get("rule", "")):
+        if (
+            set(router) - {"rule", "entryPoints", "service", "tls", "middlewares"}
+            or not RULE.match(router.get("rule", ""))
+            or router.get("middlewares", []) not in ([], [retry])
+        ):
             problems.append(f"router {router_name}")
     for service_name, service in http.get("services", {}).items():
         for server in service.get("loadBalancer", {}).get("servers", []):

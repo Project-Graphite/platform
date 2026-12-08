@@ -1,0 +1,4 @@
+repo: project-graphite/Maat
+kind: compose
+host: maat.project-graphite.com
+health: /

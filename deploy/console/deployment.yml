@@ -1,0 +1,4 @@
+repo: project-graphite/console
+kind: compose
+host: console.project-graphite.com
+health: /healthz

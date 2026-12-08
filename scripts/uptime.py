@@ -17,7 +17,7 @@ RETRY_SECONDS = 30
 
 def targets():
     for slug in projects():
-        deploy = (entry(slug) or {}).get("deploy") or {}
+        deploy = entry(slug) or {}
         if deploy.get("kind") in ("compose", "pages") and values(slug).get("ENABLED") != "false":
             yield deploy["host"], "/"
     yield DEPLOY_HOST, "/healthz"

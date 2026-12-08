@@ -1,0 +1,4 @@
+repo: project-graphite/pixelpocket
+kind: compose
+host: pixelpocket.project-graphite.com
+health: /

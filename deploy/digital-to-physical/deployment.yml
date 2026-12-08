@@ -1,0 +1,7 @@
+repo: project-graphite/digital-to-physical
+kind: pages
+host: digital-to-physical.project-graphite.com
+source:
+  directory: web-app
+  output: dist
+  command: npm run build
