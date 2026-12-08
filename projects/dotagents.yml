@@ -1,0 +1,22 @@
+slug: dotagents
+kind: project
+name: dotagents
+summary: 'One set of rules and skills that Claude Code, Codex and Antigravity all read, with a PowerShell
+  sync that mirrors it to a private GitHub repo and rebuilds it on a new machine.
+
+  '
+tags:
+- powershell
+- windows
+- claude-code
+- codex
+- antigravity
+- agents
+owner: amrmscll
+authors:
+- AmrMsCLL
+status: source-only
+listed: true
+deploy:
+  kind: none
+repo: project-graphite/dotagents
