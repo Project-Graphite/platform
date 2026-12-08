@@ -142,7 +142,7 @@ python scripts/check-memory.py
 python scripts/check-values.py
 ```
 
-`deploy.py check` and `check-memory.py` need Docker.
+The three scripts after `validate.py` need Docker.
 To deploy by hand, run Actions → **Deploy** → Run workflow with a project slug, `edge` or `all`.
 
 ## Project layout
