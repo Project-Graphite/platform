@@ -1,82 +1,83 @@
 # platform
 
-The control plane for Project Graphite: what each project is, and how and where it runs. Every
-deployment happens from here.
+The control plane for Project Graphite: which projects exist, where each one runs, and how it gets
+there. Every deployment happens from this repository. It has no UI.
 
-| Path | What it holds | Written by |
-| :--- | :--- | :--- |
-| `deploy/<slug>/deployment.yml` | the repository, kind (`compose` or `pages`), host, Pages build source, health path and rollout of one deployment | contributors, by pull request |
-| `schema/deployment.schema.json` | the one definition of a deployment file, used here and by the Hub | maintainers |
-| `deploy/<slug>/compose.yaml` | what a project runs, extending the fragments in `shared/` | contributors, by pull request |
-| `deploy/<slug>/values` | `IMAGE_TAG`, and only the settings that differ from a default | CI writes `IMAGE_TAG`; contributors the rest |
-| `deploy/<slug>/files/` | scripts and config files its services mount | contributors, by pull request |
-| `deploy/host.yaml` | the VPS memory budget | maintainers |
-| `shared/` | `app.yaml`, `postgres.yaml`, `redis.yaml`, `redis-password.yaml`: the hardening, limits, health checks and defaults every service extends | maintainers |
-| `edge/` | Traefik (Let's Encrypt through Cloudflare DNS), Sablier, and the shared backup service | maintainers |
-| `monitor/` | `graphite-monitor`, a Cloudflare Worker that probes the apex's `/health/ready` and every deployment's host each minute and emails `ALERTS_EMAIL` after two misses in a row and again on recovery | maintainers |
-| `host/` | VPS bootstrap, the deploy agent, `graphite-agent.service`, `graphite-up` and `graphite-report` | maintainers |
-| `scripts/` | `deploy.py`, `agent.py`, `cloudflare.py`, `check-memory.py`, `check-values.py`, `validate.py`, `uptime.py` | maintainers |
+## What it does
 
-Secret values never live here. They are entered in the console's Secrets page and reach the VPS as
-`/etc/graphite/<slug>.env`; a compose file names them as `${NAME:?}`.
+- Lists every deployment as a folder in `deploy/<slug>/`: its repository, host, health path and settings.
+- Runs each project on one VPS with Docker Compose, behind Traefik, using shared hardened service
+  fragments from `shared/`.
+- Publishes static sites to Cloudflare Pages.
+- Creates the Cloudflare DNS record for each host.
+- Backs up databases and volumes every night, verifies them and copies them off the VPS, encrypted.
+- Watches every host from a Cloudflare Worker and from a scheduled GitHub workflow.
 
-## How a deploy happens
+## How it works
 
-1. A project's CI publishes `ghcr.io/project-graphite/<repo>/<service>:sha-<short>` after its
-   checks pass, then commits `IMAGE_TAG=sha-<short>` into `deploy/<slug>/values`.
-2. That push runs **Deploy**, as does any push to `main` under `deploy/`, `edge/`, `host/` or
-   `shared/`. A change under `deploy/<slug>/` deploys that project, a change under `shared/`
-   deploys every compose project, and a change under `edge/` or `host/` redeploys the edge and
-   the backup service. An automated push may change only `IMAGE_TAG` and `ENABLED=false` lines.
-3. For a compose project, `deploy.py` renders `compose.yaml` with `docker compose config`, with
-   `PROJECT` from the folder name, `HOST` from its deployment file and every `${NAME:?}` it cannot
-   supply stubbed, and posts the rendered file, the values, the mounted files, the Traefik route
-   and the list of required secret names to the deploy agent at `deploy.project-graphite.com`,
-   signed with `DEPLOY_TOKEN`. No secret value is read or sent.
-4. The agent verifies the signature, refuses a compose file that asks for host access, and
-   answers `waiting on secrets: …` without touching anything when `/etc/graphite/<slug>.env`
-   lacks a required name. Otherwise it writes the folder under `/srv/graphite/<slug>/`, runs
-   `graphite-up`, which is `docker compose up -d --wait --remove-orphans` with the values and
-   the env file, publishes the route to Traefik, and reports the rollout to the Hub. A deployment
-   file with `rollout: overlap` deploys with no gap instead: `graphite-up` starts a second app
-   container beside the serving one, waits for its health check, points the route at it, confirms
-   through the `X-Graphite-Rollout` header that Traefik serves from it, and only then stops the old
-   one. On any failure the route goes back and the new container is removed. Only
-   `graphite-hub` uses it.
-5. **Deploy** points the hostname at the VPS: a DNS-only A record, or proxied through
-   Cloudflare when the values set `PROXIED=true`, as the apex and the console do.
+```mermaid
+flowchart LR
+    repo["Project repository<br/>CI builds and publishes the image"] -->|"commits IMAGE_TAG<br/>to deploy/slug/values"| platform["platform (this repo)<br/>deployment.yml, compose.yaml, values"]
+    platform -->|"push to main runs Deploy"| gha["GitHub Actions<br/>scripts/deploy.py"]
+    gha -->|"signed request"| agent["Deploy agent on the VPS<br/>deploy.project-graphite.com"]
+    agent -->|"docker compose up"| vps["Project containers<br/>behind Traefik"]
+    gha -->|"wrangler pages deploy"| pages["Cloudflare Pages<br/>static sites"]
+    gha -->|"DNS records"| cf["Cloudflare DNS"]
+    cf --> vps
+    cf --> pages
+    monitor["graphite-monitor Worker<br/>and Uptime workflow"] -.->|"probe each host"| vps
+    vps -->|"nightly encrypted copy"| r2["Cloudflare R2"]
+```
 
-A project whose values hold `ENABLED=false`, or whose `deploy/<slug>/` folder is removed while its
-last deployment file said `compose`, is taken down: the agent removes the route and stops its containers.
-Its volumes and env file stay.
+A project's CI publishes `ghcr.io/project-graphite/<repo>/<service>:sha-<short>` and commits
+`IMAGE_TAG=sha-<short>` into `deploy/<slug>/values`. That push runs the **Deploy** workflow, which
+also runs on any push to `main` under `deploy/`, `edge/`, `host/` or `shared/`.
 
-Static sites still deploy to Cloudflare Pages: `deploy.py pages-info` resolves the recorded
-`IMAGE_TAG` to a commit, the workflow builds the deployment file's `source` on Node 24, and
-`deploy.py pages-site` creates the direct-upload Pages project if it is missing, attaches the host
-and points a proxied CNAME at `<slug>.pages.dev` before `wrangler pages deploy`. Only
-`digital-to-physical` uses this path.
+For a compose project, `deploy.py` renders `compose.yaml` with `docker compose config` and sends the
+result, the values, the mounted files and the Traefik route to the deploy agent, signed with
+`DEPLOY_TOKEN`. The agent verifies the signature, refuses a compose file that asks for host access,
+waits if `/etc/graphite/<slug>.env` lacks a required secret, then runs `docker compose up -d --wait`
+and publishes the route. A deployment with `rollout: overlap` starts the new container beside the
+old one and switches only after it is healthy; only `graphite-hub` uses it. Deploy then points the
+host at the VPS in Cloudflare DNS, proxied when the values set `PROXIED=true`.
+
+A static site (`kind: pages`, only `digital-to-physical`) is built from its repository on Node 24
+and uploaded with `wrangler pages deploy`.
+
+Setting `ENABLED=false` in a project's values, or removing its folder, takes it down. Its volumes
+stay. Secret values never live here: they are entered in the console and reach the VPS as
+`/etc/graphite/<slug>.env`, and a compose file names them as `${NAME:?}`.
 
 ## Projects
 
-A project on the VPS is a folder:
+| Slug | Repository | Host | Kind |
+| :--- | :--- | :--- | :--- |
+| `graphite-hub` | `graphite-hub` | project-graphite.com | compose |
+| `console` | `console` | console.project-graphite.com | compose |
+| `strata` | `strata` | strata.project-graphite.com | compose |
+| `graphite-tracker` | `graphite-tracker` | graphite-tracker.project-graphite.com | compose |
+| `maat` | `Maat` | maat.project-graphite.com | compose |
+| `pixelpocket` | `pixelpocket` | pixelpocket.project-graphite.com | compose |
+| `digital-to-physical` | `digital-to-physical` | digital-to-physical.project-graphite.com | pages |
+
+A project folder looks like this:
 
 ```
 deploy/strata/
-  compose.yaml   what runs, extending shared/
-  values         IMAGE_TAG and the settings that differ from a default
-  files/         scripts its services mount, if any
+  deployment.yml  repository, kind, host, health path (schema/deployment.schema.json)
+  compose.yaml    what runs, extending shared/
+  values          IMAGE_TAG and only the settings that differ from a default
+  files/          scripts its services mount, if any
 ```
 
-The smallest project is one service that extends `shared/app.yaml`:
+The smallest `compose.yaml` is one service extending `shared/app.yaml`, which sets the restart
+policy, logging, health check, memory and CPU limits and the `edge` network:
 
 ```yaml
-# compose.yaml
 services:
   app:
     extends: {file: ../../shared/app.yaml, service: app}
     image: ghcr.io/project-graphite/<repo>/app:${IMAGE_TAG:?}
-    environment:
-      API_KEY: ${API_KEY:?}
     healthcheck:
       test: [CMD, wget, -qO-, http://127.0.0.1:3000/health]
 
@@ -84,107 +85,41 @@ networks:
   edge: {external: true}
 ```
 
-```
-# values
-IMAGE_TAG=sha-1a2b3c4
-APP_MEMORY=512M
-```
+`shared/postgres.yaml`, `shared/redis.yaml` and `shared/redis-password.yaml` add PostgreSQL and
+Redis the same way. A compose file may not use `privileged`, `pid`, `ports`, `build`, `env_file`,
+host paths or external volumes. Every service needs a memory limit, and the reservations must fit
+the budget in `deploy/host.yaml`. The **PR** workflow enforces these rules.
 
-`shared/app.yaml` gives the `app` service `init`, `restart: unless-stopped`, rotated logs,
-`no-new-privileges`, a health check every 30 s, `APP_URL=https://${HOST}`, the `edge` network
-under the project's name, and a limit of `APP_MEMORY` (256M), `APP_RESERVE` (64M) and `APP_CPUS`
-(0.5) on port `APP_PORT` (3000). The service that joins the edge network as `${PROJECT}` gets the
-deployment file's host. `shared/postgres.yaml` adds PostgreSQL 18 as `${PROJECT}` with `POSTGRES_PASSWORD`,
-labelled for backup; `shared/redis.yaml` adds Redis 8 with `REDIS_MAXMEMORY` (48mb) and
-`REDIS_POLICY` (`allkeys-lru`), and `shared/redis-password.yaml` the same behind `REDIS_PASSWORD`.
-Each has its own `*_MEMORY`, `*_RESERVE` and `*_CPUS`.
+## Edge, backups and monitoring
 
-Rules the fragments set, which **PR** enforces:
+- `edge/` runs Traefik on ports 80 and 443 (certificates from Let's Encrypt through a Cloudflare DNS
+  challenge), Sablier, and the backup service.
+- `edge/backup.py` runs daily at 03:00 UTC (or on the console's schedule). It dumps every container
+  labelled `graphite.backup.postgres`, packs the volumes listed in `graphite.backup.volumes`,
+  verifies each archive and keeps it 14 days. A verified archive is also encrypted with AES-256-GCM
+  and copied to a Cloudflare R2 bucket, where copies older than 30 days are deleted. Keep a copy of
+  `BACKUP_ENCRYPTION_KEY` off the VPS; without it the copies cannot be read.
+- `monitor/` is `graphite-monitor`, a Cloudflare Worker that probes each host every minute and
+  emails `ALERTS_EMAIL` after two misses in a row, and again on recovery.
+- The **Uptime** workflow probes every enabled host from GitHub every 10 minutes and opens or closes
+  a `Down: <host>` issue.
 
-- A secret or setting is `${NAME:?}` where it is required and `${NAME:-default}` where it is not,
-  so `docker compose config` enforces presence and a default is written once.
-- A `values` line equal to its default is refused; `IMAGE_TAG` must be a `sha-` tag, and a
-  `ghcr.io` image is tagged `${IMAGE_TAG:?}` or `sha-`.
-- Every service has a memory limit, and the reservations fit `deploy/host.yaml`.
-- A compose file may not use `privileged`, `pid`, `ports`, `build`, `env_file`, host paths or
-  external volumes; the agent refuses them. The console, the edge and the backup service are the
-  exceptions.
-- Backups are labels: `graphite.backup.postgres: "true"` on a PostgreSQL container, and
-  `graphite.backup.volumes: name,name` on a service for the named volumes.
+## Repository settings
 
-`deploy/strata/` shows PostgreSQL, Redis with a password and a files volume; `deploy/pixelpocket/`
-shows plain services with mounted scripts; `deploy/graphite-hub/` shows a proxied host and Redis
-with `noeviction`.
+The `production` environment deploys only from `main`.
 
-A static site needs only `deploy/<slug>/values` with `IMAGE_TAG`, and `ENABLED=false` to stop
-new uploads. Its build comes from the deployment file's `source`.
-
-## The edge and backups
-
-`edge/compose.yaml` runs Traefik on 80 and 443 with HTTP/3, redirecting HTTP, with certificates
-from Let's Encrypt through a Cloudflare DNS challenge (`CF_DNS_API_TOKEN`) and one route file per
-project from `/srv/graphite/edge/routes/`; and Sablier, which no route uses at present. `edge/agent.yml`
-is the route to the deploy agent. A generated route checks the deployment file's health path every
-5 s with a 3 s timeout when its service has a Docker health check, and gives a failed request 2
-attempts. Traefik writes a JSON access log of every response from 500 to 599, every retried request and
-every request over 2 s.
-
-`edge/backup.yaml` runs `backup.py` as its own compose project. Every day at 03:00 UTC, or on
-the schedule set on the console's Backups page, it dumps every container labelled
-`graphite.backup.postgres` with `pg_dump` through `docker exec`, packs every volume a service
-lists under `graphite.backup.volumes`, taking a consistent copy of any SQLite file inside, and
-writes `/var/lib/graphite/backups/<project>/<stamp>.tar` with a manifest of sizes and checksums.
-Each archive is reopened and verified after it is written: checksums, `pg_restore --list`,
-`PRAGMA integrity_check` on every SQLite copy, every tar listed to its end. A failed check marks
-the archive failed and raises a console alert. Archives are kept 14 days. The console orders runs,
-verifications and restores through files under `.requests/`.
-
-A verified archive is also copied off the VPS to the Cloudflare R2 bucket in `R2_BUCKET`,
-encrypted with AES-256-GCM under `BACKUP_ENCRYPTION_KEY` before it leaves, as
-`<project>/<stamp>.tar.enc`; copies older than 30 days are deleted after each upload. The five
-settings (`R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
-`BACKUP_ENCRYPTION_KEY`) live in `/etc/graphite/backup.env`. With none of them set nothing is sent;
-with some missing, or when the upload fails, the archive is marked failed and alerts. Keep a copy of
-the encryption key off the VPS: without it the copies cannot be read. To restore from R2, on the VPS
-or any machine with Docker and the env file:
-
-```sh
-docker run --rm --env-file backup.env -v ./edge/backup.py:/app/backup.py:ro python:3.14-alpine \
-  python /app/backup.py fetch <project> [stamp]
-```
-
-It downloads the newest copy, or the one named, decrypts it and verifies it as above; exit code 0
-means the archive is sound. Rehearse it after every change to `backup.py`.
-
-## Workflows
-
-| Workflow | Runs on | What it does |
+| Name | Kind | Value |
 | :--- | :--- | :--- |
-| **Deploy** | push to `main` under `deploy/`, `edge/`, `host/` or `shared/`, or by hand with a slug, `edge` or `all` | plans what changed, deploys the VPS through the agent, builds and uploads static sites, points DNS |
-| **PR** | every pull request | `validate.py` on the deployment files, `deploy.py check`, `check-memory.py`, `check-values.py`, gitleaks, and the shared PR checks |
-| **Uptime** | every 10 minutes | probes every enabled host and the agent from GitHub and opens or closes a `Down: <host>` issue |
+| `DEPLOY_TOKEN` | secret | the deploy agent's token |
+| `CLOUDFLARE_API_TOKEN` | secret | Zone → DNS → Edit and Account → Cloudflare Pages → Edit |
+| `DEPLOY_URL` | variable | `https://deploy.project-graphite.com` |
+| `VPS_IPV4` | variable | the VPS address the DNS records point at |
+| `CLOUDFLARE_ACCOUNT_ID` | variable | the account that holds the Pages projects |
+| `CLOUDFLARE_ZONE_ID` | variable | the `project-graphite.com` zone |
 
-## Settings
+Deploy skips the VPS when `DEPLOY_URL` is empty and static sites when `CLOUDFLARE_ACCOUNT_ID` is empty.
 
-The `production` environment only deploys from `main`.
-
-| Secret | Value |
-| :--- | :--- |
-| `DEPLOY_TOKEN` | the deploy agent's token, the same as `/agent/DEPLOY_TOKEN` in the console |
-| `CLOUDFLARE_API_TOKEN` | Zone → DNS → Edit and Account → Cloudflare Pages → Edit |
-
-| Variable | Value |
-| :--- | :--- |
-| `DEPLOY_URL` | `https://deploy.project-graphite.com` |
-| `VPS_IPV4` | the VPS address the DNS records point at |
-| `CLOUDFLARE_ACCOUNT_ID` | the account that holds the Pages projects |
-| `CLOUDFLARE_ZONE_ID` | the `project-graphite.com` zone |
-
-Deploy skips the VPS when `DEPLOY_URL` is empty and static sites when `CLOUDFLARE_ACCOUNT_ID` is
-empty. The organisation secrets `PLATFORM_APP_CLIENT_ID` and `PLATFORM_APP_PRIVATE_KEY` are the
-platform GitHub App's credentials; this repository's workflows no longer use them.
-
-## Setting up the VPS
+## Set up the VPS
 
 The VPS needs Docker with the Compose plugin and `python3`.
 
@@ -193,15 +128,11 @@ curl -fsSLO https://raw.githubusercontent.com/project-graphite/platform/main/hos
 sudo DEPLOY_TOKEN=<token> CF_DNS_API_TOKEN=<certificate token> sh bootstrap.sh
 ```
 
-The certificate token is the one Traefik uses for Let's Encrypt DNS challenges and needs
-Zone → Zone → Read and Zone → DNS → Edit. The script creates the `deploy` user,
-`/srv/graphite/{bin,edge,edge/routes}`, `/etc/graphite/agent.env` with `DEPLOY_TOKEN` and `BIND`,
-the edge's `secrets.env`, the `edge` network and `graphite-agent.service`, then starts the edge.
-The agent listens on the Docker bridge gateway at port 9000, and Traefik routes
-`deploy.project-graphite.com` to it. Run the script again to update the agent; `host/` files reach
-the VPS only through it.
+The script creates the `deploy` user, the `/srv/graphite` folders, the `edge` network and
+`graphite-agent.service`, then starts the edge. Run it again to update the agent; files in `host/`
+reach the VPS only this way.
 
-## Running it
+## Run the checks
 
 ```sh
 pip install pyyaml jsonschema
@@ -211,16 +142,19 @@ python scripts/check-memory.py
 python scripts/check-values.py
 ```
 
-`validate.py` needs `GH_TOKEN` to check owners against the organisation; the others need Docker.
-Deploy uses the other subcommands: `plan`, `apply`, `pages-info <slug>` and `pages-site <slug>`.
-Deploy runs on demand from Actions → **Deploy** → Run workflow, with a project slug, `edge` or `all`.
+`deploy.py check` and `check-memory.py` need Docker.
+To deploy by hand, run Actions → **Deploy** → Run workflow with a project slug, `edge` or `all`.
 
-## Editor support
+## Project layout
 
-```json
-{
-  "yaml.schemas": {
-    "./schema/deployment.schema.json": "deploy/*/deployment.yml"
-  }
-}
-```
+| Folder | Holds |
+| :--- | :--- |
+| `deploy/` | one folder per project, plus `host.yaml` (the VPS memory budget) |
+| `shared/` | service fragments every project extends |
+| `edge/` | Traefik, Sablier and the backup service |
+| `host/` | VPS bootstrap and the deploy agent |
+| `monitor/` | the uptime Worker |
+| `schema/` | the JSON schema for `deployment.yml` |
+| `scripts/` | deploy, validation and check scripts |
+
+Part of [Project Graphite](https://project-graphite.com).
