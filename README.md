@@ -5,8 +5,8 @@ deployment happens from here.
 
 | Path | What it holds | Written by |
 | :--- | :--- | :--- |
-| `projects/<slug>.yml` | the registry: the Hub card, host and deploy kind | the registry sync from each repository's `.graphite.yml` |
-| `schema/project.schema.json` | the one definition of a registry entry, used here and by the Hub | maintainers |
+| `deploy/<slug>/deployment.yml` | the repository, kind (`compose` or `pages`), host, Pages build source and health path of one deployment | contributors, by pull request |
+| `schema/deployment.schema.json` | the one definition of a deployment file, used here and by the Hub | maintainers |
 | `deploy/<slug>/compose.yaml` | what a project runs, extending the fragments in `shared/` | contributors, by pull request |
 | `deploy/<slug>/values` | `IMAGE_TAG`, and only the settings that differ from a default | CI writes `IMAGE_TAG`; contributors the rest |
 | `deploy/<slug>/files/` | scripts and config files its services mount | contributors, by pull request |
@@ -14,7 +14,7 @@ deployment happens from here.
 | `shared/` | `app.yaml`, `postgres.yaml`, `redis.yaml`, `redis-password.yaml`: the hardening, limits, health checks and defaults every service extends | maintainers |
 | `edge/` | Traefik (Let's Encrypt through Cloudflare DNS), Sablier, and the shared backup service | maintainers |
 | `host/` | VPS bootstrap, the deploy agent, `graphite-agent.service`, `graphite-up` and `graphite-report` | maintainers |
-| `scripts/` | `deploy.py`, `agent.py`, `cloudflare.py`, `check-memory.py`, `check-values.py`, `sync.py`, `validate.py`, `uptime.py` | maintainers |
+| `scripts/` | `deploy.py`, `agent.py`, `cloudflare.py`, `check-memory.py`, `check-values.py`, `validate.py`, `uptime.py` | maintainers |
 
 Secret values never live here. They are entered in the console's Secrets page and reach the VPS as
 `/etc/graphite/<slug>.env`; a compose file names them as `${NAME:?}`.
@@ -28,7 +28,7 @@ Secret values never live here. They are entered in the console's Secrets page an
    deploys every compose project, and a change under `edge/` or `host/` redeploys the edge and
    the backup service. An automated push may change only `IMAGE_TAG` and `ENABLED=false` lines.
 3. For a compose project, `deploy.py` renders `compose.yaml` with `docker compose config`, with
-   `PROJECT` from the folder name, `HOST` from the registry and every `${NAME:?}` it cannot
+   `PROJECT` from the folder name, `HOST` from its deployment file and every `${NAME:?}` it cannot
    supply stubbed, and posts the rendered file, the values, the mounted files, the Traefik route
    and the list of required secret names to the deploy agent at `deploy.project-graphite.com`,
    signed with `DEPLOY_TOKEN`. No secret value is read or sent.
@@ -40,12 +40,12 @@ Secret values never live here. They are entered in the console's Secrets page an
 5. **Deploy** points the hostname at the VPS: a DNS-only A record, or proxied through
    Cloudflare when the values set `PROXIED=true`, as the apex and the console do.
 
-A project whose values hold `ENABLED=false`, or whose `deploy/<slug>/` folder is gone while the
-registry still says `compose`, is taken down: the agent removes the route and stops its containers.
+A project whose values hold `ENABLED=false`, or whose `deploy/<slug>/` folder is removed while its
+last deployment file said `compose`, is taken down: the agent removes the route and stops its containers.
 Its volumes and env file stay.
 
 Static sites still deploy to Cloudflare Pages: `deploy.py pages-info` resolves the recorded
-`IMAGE_TAG` to a commit, the workflow builds the registry's `deploy.source` on Node 24, and
+`IMAGE_TAG` to a commit, the workflow builds the deployment file's `source` on Node 24, and
 `deploy.py pages-site` creates the direct-upload Pages project if it is missing, attaches the host
 and points a proxied CNAME at `<slug>.pages.dev` before `wrangler pages deploy`. Only
 `digital-to-physical` uses this path.
@@ -88,7 +88,7 @@ APP_MEMORY=512M
 `no-new-privileges`, a health check every 30 s, `APP_URL=https://${HOST}`, the `edge` network
 under the project's name, and a limit of `APP_MEMORY` (256M), `APP_RESERVE` (64M) and `APP_CPUS`
 (0.5) on port `APP_PORT` (3000). The service that joins the edge network as `${PROJECT}` gets the
-registry host. `shared/postgres.yaml` adds PostgreSQL 18 as `${PROJECT}` with `POSTGRES_PASSWORD`,
+deployment file's host. `shared/postgres.yaml` adds PostgreSQL 18 as `${PROJECT}` with `POSTGRES_PASSWORD`,
 labelled for backup; `shared/redis.yaml` adds Redis 8 with `REDIS_MAXMEMORY` (48mb) and
 `REDIS_POLICY` (`allkeys-lru`), and `shared/redis-password.yaml` the same behind `REDIS_PASSWORD`.
 Each has its own `*_MEMORY`, `*_RESERVE` and `*_CPUS`.
@@ -111,7 +111,7 @@ shows plain services with mounted scripts; `deploy/graphite-hub/` shows a proxie
 with `noeviction`.
 
 A static site needs only `deploy/<slug>/values` with `IMAGE_TAG`, and `ENABLED=false` to stop
-new uploads. Its build comes from the registry's `deploy.source`.
+new uploads. Its build comes from the deployment file's `source`.
 
 ## The edge and backups
 
@@ -135,8 +135,7 @@ verifications and restores through files under `.requests/`.
 | Workflow | Runs on | What it does |
 | :--- | :--- | :--- |
 | **Deploy** | push to `main` under `deploy/`, `edge/`, `host/` or `shared/`, or by hand with a slug, `edge` or `all` | plans what changed, deploys the VPS through the agent, builds and uploads static sites, points DNS |
-| **PR** | every pull request | `validate.py` on the registry, `deploy.py check`, `check-memory.py`, `check-values.py`, gitleaks, and the shared PR checks |
-| **Sync registry** | every hour, a `sync-registry` repository dispatch from the Hub when a `.graphite.yml` changes, or by hand | rereads every repository's `.graphite.yml` into `projects/`, opens `automation/sync-project-registry`, waits for **PR** and merges it with the app's bypass |
+| **PR** | every pull request | `validate.py` on the deployment files, `deploy.py check`, `check-memory.py`, `check-values.py`, gitleaks, and the shared PR checks |
 | **Uptime** | every 10 minutes | probes every enabled host and the agent from GitHub and opens or closes a `Down: <host>` issue |
 
 ## Settings
@@ -157,7 +156,7 @@ The `production` environment only deploys from `main`.
 
 Deploy skips the VPS when `DEPLOY_URL` is empty and static sites when `CLOUDFLARE_ACCOUNT_ID` is
 empty. The organisation secrets `PLATFORM_APP_CLIENT_ID` and `PLATFORM_APP_PRIVATE_KEY` are the
-platform GitHub App's credentials, used by **PR** and **Sync registry** to read the organisation.
+platform GitHub App's credentials; this repository's workflows no longer use them.
 
 ## Setting up the VPS
 
@@ -195,7 +194,7 @@ Deploy runs on demand from Actions → **Deploy** → Run workflow, with a proje
 ```json
 {
   "yaml.schemas": {
-    "./schema/project.schema.json": "projects/*.yml"
+    "./schema/deployment.schema.json": "deploy/*/deployment.yml"
   }
 }
 ```
