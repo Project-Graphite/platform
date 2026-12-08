@@ -10,6 +10,7 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ORGANIZATION = "Project-Graphite"
 PROJECT = jsonschema.Draft202012Validator(json.loads((ROOT / "schema" / "project.schema.json").read_text(encoding="utf-8")))
+DEPLOYMENT = jsonschema.Draft202012Validator(json.loads((ROOT / "schema" / "deployment.schema.json").read_text(encoding="utf-8")))
 
 
 def request(path, accept="application/vnd.github+json"):
@@ -49,21 +50,21 @@ def load(directory):
     ]
 
 
-def schema_problems(validator, path, entry, key):
+def schema_problems(validator, path, entry):
     if not isinstance(entry, dict):
-        yield f"{path.name}: file is empty or is not a YAML mapping"
+        yield f"{path}: file is empty or is not a YAML mapping"
         return
 
     for error in sorted(validator.iter_errors(entry), key=lambda e: list(e.path)):
         location = ".".join(str(part) for part in error.path) or "<root>"
-        yield f"{path.name}: {location}: {error.message}"
-
-    if entry.get(key) and path.stem != entry[key]:
-        yield f"{path.name}: filename must be {entry[key]}.yml to match the {key}"
+        yield f"{path}: {location}: {error.message}"
 
 
 def project_problems(path, project):
-    yield from schema_problems(PROJECT, path, project, "slug")
+    yield from schema_problems(PROJECT, path.name, project)
+
+    if isinstance(project, dict) and project.get("slug") and path.stem != project["slug"]:
+        yield f"{path.name}: filename must be {project['slug']}.yml to match the slug"
 
     if not PROJECT.is_valid(project):
         return
@@ -137,6 +138,18 @@ def registry_problems(projects, organisation):
     return problems
 
 
+def deployment_problems():
+    for folder in sorted((ROOT / "deploy").iterdir()):
+        if not folder.is_dir():
+            continue
+        path = folder / "deployment.yml"
+        label = path.relative_to(ROOT).as_posix()
+        if not path.is_file():
+            yield f"{label}: missing deployment file"
+            continue
+        yield from schema_problems(DEPLOYMENT, label, yaml.safe_load(path.read_text(encoding="utf-8")))
+
+
 def main():
     projects = load("projects")
     if not projects:
@@ -144,11 +157,13 @@ def main():
         return 1
 
     problems = registry_problems(projects, members())
-    for line in problems:
+    deployments = list(deployment_problems())
+    for line in problems + deployments:
         print(f"error: {line}", file=sys.stderr)
 
     print(f"Checked {len(projects)} projects, found {len(problems)} problems.")
-    return 1 if problems else 0
+    print(f"Deployment validation found {len(deployments)} problems.")
+    return 1 if problems or deployments else 0
 
 
 if __name__ == "__main__":

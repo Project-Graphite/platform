@@ -5,12 +5,13 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BASE = pathlib.Path(os.environ.get("GRAPHITE_HOME", "/srv/graphite"))
-TOKEN = os.environ["DEPLOY_TOKEN"].encode()
+TOKEN = os.environ.get("DEPLOY_TOKEN")
 ENV = pathlib.Path("/etc/graphite")
 NAME = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
 FILES = re.compile(r"^(compose\.yaml|traefik\.yml|values|files/[A-Za-z0-9._-]+)$")
@@ -22,6 +23,8 @@ HOST_SETTINGS = (
 )
 RULE = re.compile(r"^Host\(`[a-z0-9.-]+`\)(?: \|\| Host\(`[a-z0-9.-]+`\))*$")
 HOSTS = re.compile(r"Host\(`([^`]+)`\)")
+BACKEND = re.compile(r"^http://([a-z0-9-]+):([0-9]+)$")
+ROLLOUT_HEADER = "X-Graphite-Rollout"
 SKEW = 300
 MAX_BODY = 4 << 20
 CLEAN = {"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "HOME": os.environ.get("HOME", "/root")}
@@ -35,9 +38,9 @@ class Refused(Exception):
 
 
 def signed(stamp, signature, body):
-    if not stamp.isdigit() or abs(time.time() - int(stamp)) > SKEW:
+    if not TOKEN or not stamp.isdigit() or abs(time.time() - int(stamp)) > SKEW:
         return False
-    expected = hmac.new(TOKEN, stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+    expected = hmac.new(TOKEN.encode(), stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(expected, signature):
         return False
     now = time.time()
@@ -59,12 +62,12 @@ def write(path, text):
     temporary.replace(path)
 
 
-def run(*command):
-    result = subprocess.run(command, capture_output=True, text=True, timeout=600, env=CLEAN)
+def run(*command, stdin=None, timeout=600, stdout_only=False):
+    result = subprocess.run(command, input=stdin, capture_output=True, text=True, timeout=timeout, env=CLEAN)
     output = (result.stdout + result.stderr)[-4000:]
     if result.returncode:
         raise RuntimeError(output.strip() or f"{command[0]} failed")
-    return output
+    return result.stdout if stdout_only else output
 
 
 def env_file(name):
@@ -119,19 +122,37 @@ def compose_problems(name, text):
     return problems
 
 
-def route_problems(name, text):
+def route_problems(name, text, backend=None):
     try:
         http = json.loads(text)["http"]
     except (ValueError, KeyError, TypeError):
         return ["the route is not the JSON deploy.py renders"]
-    problems = [f"route {key}" for key in http if key not in ("routers", "services")]
+    problems = [f"route {key}" for key in http if key not in ("routers", "services", "middlewares")]
+    retry = f"{name}-retry"
+    known = {retry: {"retry": {"attempts": 2, "initialInterval": "100ms"}}}
+    chains = ([], [retry])
+    middlewares = http.get("middlewares", {})
+    if not isinstance(middlewares, dict):
+        return [*problems, "route middlewares"]
+    if backend:
+        marker = f"{name}-rollout"
+        known[marker] = {"headers": {"customResponseHeaders": {ROLLOUT_HEADER: backend}}}
+        chains = ([marker], [retry, marker])
+        if marker not in middlewares:
+            problems.append("route rollout marker")
+    if any(key not in known or value != known[key] for key, value in middlewares.items()):
+        problems.append("route middlewares")
     for router_name, router in http.get("routers", {}).items():
-        if set(router) - {"rule", "entryPoints", "service", "tls"} or not RULE.match(router.get("rule", "")):
+        if (
+            set(router) - {"rule", "entryPoints", "service", "tls", "middlewares"}
+            or not RULE.match(router.get("rule", ""))
+            or router.get("middlewares", []) not in chains
+        ):
             problems.append(f"router {router_name}")
     for service_name, service in http.get("services", {}).items():
         for server in service.get("loadBalancer", {}).get("servers", []):
-            backend = re.match(r"^http://([a-z0-9-]+):[0-9]+$", server.get("url", ""))
-            if not backend or not (backend[1] == name or backend[1].startswith(f"{name}-")):
+            target = BACKEND.fullmatch(server.get("url", ""))
+            if not target or not (target[1] == name or target[1].startswith(f"{name}-")):
                 problems.append(f"service {service_name} sends traffic to {server.get('url')}")
     claimed = set(HOSTS.findall(text))
     for other in (BASE / "edge" / "routes").glob("*.yml"):
@@ -141,11 +162,139 @@ def route_problems(name, text):
     return problems
 
 
+def app_route(name, text):
+    http = json.loads(text)["http"]
+    balancer = http["services"][name]["loadBalancer"]
+    server, = balancer["servers"]
+    target = BACKEND.fullmatch(server["url"])
+    if not target:
+        raise ValueError(f"{name}: overlap needs a single local HTTP backend")
+    return http, balancer, target
+
+
+def pin_route(name, text, backend):
+    http, balancer, target = app_route(name, text)
+    balancer["servers"][0]["url"] = f"http://{backend}:{target[2]}"
+    middleware = f"{name}-rollout"
+    http.setdefault("middlewares", {})[middleware] = {"headers": {"customResponseHeaders": {ROLLOUT_HEADER: backend}}}
+    http["routers"][name]["middlewares"] = list(http["middlewares"])
+    result = json.dumps({"http": http}, indent=2)
+    if problems := route_problems(name, result, backend):
+        raise ValueError(f"{name}: {'; '.join(problems)}")
+    return result
+
+
+def wait_route(host, endpoint, backend):
+    deadline = time.monotonic() + 30
+    while (remaining := deadline - time.monotonic()) > 0:
+        probe = subprocess.run(
+            ["curl", "-q", "--noproxy", "*", "--silent", "--max-time", str(min(2, remaining)),
+             "--connect-to", f"{host}:443:localhost:443", "--dump-header", "-", "--output", "/dev/null",
+             "--write-out", "%{http_code}", "--url", f"https://{host}{endpoint}"],
+            capture_output=True, text=True, env=CLEAN,
+        )
+        lines = probe.stdout.splitlines()
+        if probe.returncode == 0 and lines[-1:] == ["200"] and any(
+            line.lower() == f"{ROLLOUT_HEADER}: {backend}".lower() for line in lines[:-1]
+        ):
+            return
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
+    raise RuntimeError(f"Traefik did not serve {host}{endpoint} from {backend} within 30 seconds")
+
+
+def app_containers(compose):
+    ids = run(*compose, "ps", "-aq", "app", timeout=10, stdout_only=True).split()
+    if not ids:
+        return {}
+    names = run("docker", "inspect", "-f", "{{slice .Name 1}}", *ids, timeout=10, stdout_only=True).split()
+    return dict(zip(names, ids, strict=True))
+
+
+def wait_app(container):
+    deadline = time.monotonic() + 300
+    while (remaining := deadline - time.monotonic()) > 0:
+        state = run("docker", "inspect", "-f", "{{if .State.Health}}{{.State.Health.Status}}{{end}}",
+                    container, timeout=min(5, remaining), stdout_only=True).strip()
+        if state == "healthy":
+            return
+        if not state:
+            raise RuntimeError(f"{container} has no Docker health check")
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
+    raise RuntimeError(f"{container} did not become healthy within 300 seconds")
+
+
+def remove_apps(containers):
+    if containers:
+        run("docker", "stop", *containers, timeout=30)
+        run("docker", "rm", *containers, timeout=10)
+
+
+def overlap(name, text):
+    compose = ("docker", "compose", "--project-directory", str(BASE / name), "-p", name, *compose_options(name))
+    route = BASE / "edge" / "routes" / f"{name}.yml"
+    http, balancer, _ = app_route(name, text)
+    host, = HOSTS.findall(http["routers"][name]["rule"])
+    endpoint = balancer["healthCheck"]["path"]
+    containers = app_containers(compose)
+    if not containers or not route.exists():
+        print(run(*compose, "up", "-d", "--wait", "--wait-timeout", "300", "--scale", "app=1", "--remove-orphans"))
+        backend, = app_containers(compose)
+        write(route, pin_route(name, text, backend))
+        wait_route(host, endpoint, backend)
+        return
+
+    current = route.read_text(encoding="utf-8")
+    _, _, target = app_route(name, current)
+    if target[1] == name:
+        if len(containers) != 1:
+            raise RuntimeError(f"{name}: cannot identify the serving app behind the shared alias")
+        active, = containers
+    else:
+        active = target[1]
+        if active not in containers:
+            raise RuntimeError(f"{name}: the route points to missing container {active}")
+    previous = pin_route(name, current, active)
+    if previous != current:
+        write(route, previous)
+    try:
+        wait_route(host, endpoint, active)
+    except RuntimeError:
+        if previous != current:
+            write(route, current)
+        raise
+    if len(containers) > 1:
+        remove_apps([container for backend, container in containers.items() if backend != active])
+
+    switched = False
+    try:
+        print(run(*compose, "up", "-d", "--no-recreate", "--no-deps", "--scale", "app=2", "app", timeout=160))
+        backend, = (backend for backend in app_containers(compose) if backend != active)
+        wait_app(backend)
+        write(route, pin_route(name, text, backend))
+        switched = True
+        wait_route(host, endpoint, backend)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        if switched:
+            try:
+                write(route, previous)
+                wait_route(host, endpoint, active)
+            except (OSError, RuntimeError) as rollback:
+                raise RuntimeError(f"{error}. Rollback could not be confirmed; both apps retained: {rollback}") from error
+        remove_apps([container for backend, container in app_containers(compose).items() if backend != active])
+        raise
+
+    remove_apps([containers[active]])
+    print(f"{name}: Traefik switched to {backend}; stopped and removed {active}")
+
+
 def up(name, request):
     folder = BASE / name
     unknown = sorted(file for file in request.get("files", {}) if not FILES.match(file))
     if unknown:
         raise ValueError(f"{', '.join(unknown)} is not a file the agent writes")
+    overlap_requested = request.get("action") == "overlap"
+    if overlap_requested and (name in HOST_ACCESS or not request.get("route")):
+        raise ValueError(f"{name}: invalid overlap rollout request")
     if name not in HOST_ACCESS:
         problems = compose_problems(name, request.get("files", {}).get("compose.yaml") or "")
         if request.get("route") is not None:
@@ -160,6 +309,8 @@ def up(name, request):
             (folder / file).unlink(missing_ok=True)
         else:
             write(folder / file, content)
+    if overlap_requested:
+        return run(str(BASE / "bin" / "graphite-up"), name, "overlap", stdin=request["route"], timeout=840)
     output = run(str(BASE / "bin" / "graphite-up"), name)
     if "route" in request:
         route = BASE / "edge" / "routes" / f"{name}.yml"
@@ -208,7 +359,7 @@ class Agent(BaseHTTPRequestHandler):
             return
         try:
             with LOCK:
-                if action == "up":
+                if action in ("up", "overlap"):
                     output = up(name, request)
                 elif action == "down":
                     output = down(name)
@@ -226,4 +377,12 @@ class Agent(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    ThreadingHTTPServer((os.environ.get("BIND", "172.17.0.1"), 9000), Agent).serve_forever()
+    if len(sys.argv) == 3 and sys.argv[1] == "overlap" and NAME.fullmatch(sys.argv[2]):
+        try:
+            overlap(sys.argv[2], sys.stdin.read())
+        except (KeyError, OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+            sys.exit(f"graphite-up: {error}")
+    else:
+        if not TOKEN:
+            sys.exit("DEPLOY_TOKEN is required")
+        ThreadingHTTPServer((os.environ.get("BIND", "172.17.0.1"), 9000), Agent).serve_forever()
