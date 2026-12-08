@@ -1,6 +1,10 @@
+import _ssl
 import contextlib
+import ctypes
 import datetime
+import functools
 import hashlib
+import hmac
 import http.client
 import io
 import json
@@ -16,6 +20,7 @@ import tempfile
 import time
 import traceback
 import urllib.parse
+from xml.etree import ElementTree
 
 ROOT = pathlib.Path(os.environ.get("BACKUP_ROOT", "/backups"))
 VOLUMES = pathlib.Path(os.environ.get("VOLUMES_ROOT", "/volumes"))
@@ -26,6 +31,9 @@ STAMP = "%Y%m%dT%H%M%SZ"
 SQLITE = b"SQLite format 3\x00"
 SIDECARS = ("-journal", "-wal", "-shm")
 DUMP = "/tmp/graphite-backup.dump"
+OFFSITE = ("R2_ACCOUNT_ID", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "BACKUP_ENCRYPTION_KEY")
+SEALED = b"graphite-backup aes-256-gcm\n"
+NONCE, TAG = 12, 16
 
 
 def log(message):
@@ -206,6 +214,131 @@ def summarise(archive, project, manifest, errors):
     return {**manifest, "archive": archive.name, "bytes": archive.stat().st_size, "sha256": file_digest(archive), "ok": not errors, "errors": errors}
 
 
+@functools.cache
+def libcrypto():
+    library = ctypes.CDLL(_ssl.__file__)
+    library.EVP_CIPHER_CTX_new.restype = library.EVP_aes_256_gcm.restype = ctypes.c_void_p
+    library.EVP_CIPHER_CTX_free.argtypes = [ctypes.c_void_p]
+    library.EVP_CIPHER_CTX_ctrl.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_char_p]
+    library.EVP_CipherInit_ex.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+    library.EVP_CipherUpdate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p, ctypes.c_int]
+    library.EVP_CipherFinal_ex.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
+    return library
+
+
+def cipher(reader, writer, nonce, length, tag=None):
+    key = bytes.fromhex(os.environ["BACKUP_ENCRYPTION_KEY"])
+    if len(key) != 32:
+        raise ValueError("BACKUP_ENCRYPTION_KEY is not 64 hexadecimal characters")
+    library = libcrypto()
+    context = library.EVP_CIPHER_CTX_new()
+    try:
+        out, written = ctypes.create_string_buffer((1 << 20) + TAG), ctypes.c_int()
+        if not library.EVP_CipherInit_ex(context, library.EVP_aes_256_gcm(), None, key, nonce, tag is None):
+            raise RuntimeError("OpenSSL could not start AES-256-GCM")
+        if tag is not None:
+            library.EVP_CIPHER_CTX_ctrl(context, 0x11, TAG, tag)
+        while length and (chunk := reader.read(min(1 << 20, length))):
+            length -= len(chunk)
+            library.EVP_CipherUpdate(context, out, ctypes.byref(written), chunk, len(chunk))
+            writer.write(out[: written.value])
+        if not library.EVP_CipherFinal_ex(context, out, ctypes.byref(written)):
+            raise RuntimeError("the archive does not decrypt with this key, or it was altered")
+        if tag is None:
+            library.EVP_CIPHER_CTX_ctrl(context, 0x10, TAG, out)
+            writer.write(out[:TAG])
+    finally:
+        library.EVP_CIPHER_CTX_free(context)
+
+
+def encrypt(source, target):
+    nonce = os.urandom(NONCE)
+    with open(source, "rb") as reader, open(target, "wb") as writer:
+        writer.write(SEALED + nonce)
+        cipher(reader, writer, nonce, source.stat().st_size)
+
+
+def decrypt(source, target):
+    length = source.stat().st_size - len(SEALED) - NONCE - TAG
+    with open(source, "rb") as reader, open(target, "wb") as writer:
+        if length < 0 or reader.read(len(SEALED)) != SEALED:
+            raise RuntimeError(f"{source.name} is not an encrypted backup")
+        nonce = reader.read(NONCE)
+        reader.seek(-TAG, os.SEEK_END)
+        tag = reader.read(TAG)
+        reader.seek(len(SEALED) + NONCE)
+        cipher(reader, writer, nonce, length, tag)
+
+
+def authorization(method, path, query, headers, now, access, secret, region="auto"):
+    names = sorted(headers)
+    canonical = "\n".join([method, path, query, *(f"{name}:{headers[name]}" for name in names), "", ";".join(names), headers["x-amz-content-sha256"]])
+    scope = f"{now:%Y%m%d}/{region}/s3/aws4_request"
+    key = f"AWS4{secret}".encode()
+    for part in scope.split("/"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    text = "\n".join(["AWS4-HMAC-SHA256", f"{now:%Y%m%dT%H%M%SZ}", scope, hashlib.sha256(canonical.encode()).hexdigest()])
+    return f"AWS4-HMAC-SHA256 Credential={access}/{scope}, SignedHeaders={';'.join(names)}, Signature={hmac.new(key, text.encode(), hashlib.sha256).hexdigest()}"
+
+
+def r2(method, key="", query=(), body=None, payload=hashlib.sha256(b"").hexdigest(), size=0):
+    host = f"{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com"
+    path = "/" + urllib.parse.quote(f"{os.environ['R2_BUCKET']}/{key}".rstrip("/"))
+    query = urllib.parse.urlencode(sorted(query), quote_via=urllib.parse.quote)
+    now = datetime.datetime.now(datetime.UTC)
+    headers = {"host": host, "content-length": str(size), "x-amz-content-sha256": payload, "x-amz-date": f"{now:%Y%m%dT%H%M%SZ}"}
+    headers["authorization"] = authorization(method, path, query, headers, now, os.environ["R2_ACCESS_KEY_ID"], os.environ["R2_SECRET_ACCESS_KEY"])
+    connection = http.client.HTTPSConnection(host, timeout=300)
+    connection.request(method, f"{path}?{query}" if query else path, body=body, headers=headers)
+    response = connection.getresponse()
+    if response.status >= 300:
+        raise RuntimeError(f"R2 answered {response.status} to {method} {key or 'the bucket'}: {response.read().decode(errors='replace')[:300]}")
+    return response
+
+
+def remote(project):
+    keys, token = [], []
+    while True:
+        page = ElementTree.fromstring(r2("GET", query=[("list-type", "2"), ("prefix", f"{project}/"), *token]).read())
+        keys += [entry.text for entry in page.iterfind("{*}Contents/{*}Key")]
+        if not (following := page.findtext("{*}NextContinuationToken")):
+            return keys
+        token = [("continuation-token", following)]
+
+
+def copy_offsite(archive, project, now):
+    if missing := [name for name in OFFSITE if not os.environ.get(name)]:
+        raise RuntimeError(f"{', '.join(missing)} is not set")
+    with tempfile.TemporaryDirectory(dir=WORK) as work:
+        sealed = pathlib.Path(work) / "archive.enc"
+        encrypt(archive, sealed)
+        with open(sealed, "rb") as body:
+            r2("PUT", f"{project}/{archive.name}.enc", body=body, payload=file_digest(sealed), size=sealed.stat().st_size).read()
+    log(f"{project}: {archive.name} copied off-site, encrypted")
+    for key in remote(project):
+        if when(key.removeprefix(f"{project}/").removesuffix(".tar.enc")) < now - datetime.timedelta(days=30):
+            r2("DELETE", key).read()
+            log(f"removed {key} off-site")
+
+
+def fetch(project, stamp=None):
+    WORK.mkdir(parents=True, exist_ok=True)
+    key = f"{project}/{stamp}.tar.enc" if stamp else max(remote(project), default=None)
+    if key is None:
+        raise RuntimeError(f"R2 holds no archive for {project}")
+    archive = ROOT / key.removesuffix(".enc")
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=WORK) as work:
+        sealed, opened = pathlib.Path(work) / "archive.enc", pathlib.Path(work) / "archive.tar"
+        with open(sealed, "wb") as out:
+            shutil.copyfileobj(r2("GET", key), out)
+        decrypt(sealed, opened)
+        opened.replace(archive)
+    errors = verify(archive, project)
+    log(f"{project}: fetched {key} into {archive}, {'FAILED: ' + '; '.join(errors) if errors else 'decrypted and verified'}")
+    return 1 if errors else 0
+
+
 def backup(project, found, now):
     stamp = now.strftime(STAMP)
     folder = ROOT / project
@@ -241,6 +374,13 @@ def backup(project, found, now):
         tar.addfile(info, io.BytesIO(data))
     pathlib.Path(f"{archive}.partial").replace(archive)
     summary = summarise(archive, project, manifest, errors)
+    if summary["ok"] and not any(os.environ.get(name) for name in OFFSITE):
+        log(f"{project}: no off-site copy; set {', '.join(OFFSITE)} to send archives to R2")
+    elif summary["ok"]:
+        try:
+            copy_offsite(archive, project, now)
+        except Exception as error:
+            summary.update(ok=False, errors=[f"off-site copy failed: {error}"])
     write_summary(folder, stamp, summary)
     log(f"{project}: {archive.name}, {summary['bytes']} bytes, {'verified' if summary['ok'] else 'FAILED: ' + '; '.join(summary['errors'])}")
     return summary
@@ -260,11 +400,15 @@ def next_run(plan, after):
     return datetime.datetime.fromtimestamp(anchor + math.ceil((after.timestamp() - anchor) / period) * period, datetime.UTC)
 
 
+def when(stamp):
+    return datetime.datetime.strptime(stamp, STAMP).replace(tzinfo=datetime.UTC)
+
+
 def prune(now):
     cutoff = now - datetime.timedelta(days=schedule()["keepDays"])
     for path in ROOT.glob("*/*.tar"):
         try:
-            stamp = datetime.datetime.strptime(path.stem, STAMP).replace(tzinfo=datetime.UTC)
+            stamp = when(path.stem)
         except ValueError:
             continue
         if stamp < cutoff:
@@ -423,4 +567,4 @@ def serve():
 
 
 if __name__ == "__main__":
-    sys.exit(serve())
+    sys.exit(fetch(*sys.argv[2:]) if sys.argv[1:2] == ["fetch"] else serve())
