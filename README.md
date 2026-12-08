@@ -5,7 +5,7 @@ deployment happens from here.
 
 | Path | What it holds | Written by |
 | :--- | :--- | :--- |
-| `deploy/<slug>/deployment.yml` | the repository, kind (`compose` or `pages`), host, Pages build source and health path of one deployment | contributors, by pull request |
+| `deploy/<slug>/deployment.yml` | the repository, kind (`compose` or `pages`), host, Pages build source, health path and rollout of one deployment | contributors, by pull request |
 | `schema/deployment.schema.json` | the one definition of a deployment file, used here and by the Hub | maintainers |
 | `deploy/<slug>/compose.yaml` | what a project runs, extending the fragments in `shared/` | contributors, by pull request |
 | `deploy/<slug>/values` | `IMAGE_TAG`, and only the settings that differ from a default | CI writes `IMAGE_TAG`; contributors the rest |
@@ -13,6 +13,7 @@ deployment happens from here.
 | `deploy/host.yaml` | the VPS memory budget | maintainers |
 | `shared/` | `app.yaml`, `postgres.yaml`, `redis.yaml`, `redis-password.yaml`: the hardening, limits, health checks and defaults every service extends | maintainers |
 | `edge/` | Traefik (Let's Encrypt through Cloudflare DNS), Sablier, and the shared backup service | maintainers |
+| `monitor/` | `graphite-monitor`, a Cloudflare Worker that probes the apex's `/health/ready` and every deployment's host each minute and emails `ALERTS_EMAIL` after two misses in a row and again on recovery | maintainers |
 | `host/` | VPS bootstrap, the deploy agent, `graphite-agent.service`, `graphite-up` and `graphite-report` | maintainers |
 | `scripts/` | `deploy.py`, `agent.py`, `cloudflare.py`, `check-memory.py`, `check-values.py`, `validate.py`, `uptime.py` | maintainers |
 
@@ -36,7 +37,12 @@ Secret values never live here. They are entered in the console's Secrets page an
    answers `waiting on secrets: …` without touching anything when `/etc/graphite/<slug>.env`
    lacks a required name. Otherwise it writes the folder under `/srv/graphite/<slug>/`, runs
    `graphite-up`, which is `docker compose up -d --wait --remove-orphans` with the values and
-   the env file, publishes the route to Traefik, and reports the rollout to the Hub.
+   the env file, publishes the route to Traefik, and reports the rollout to the Hub. A deployment
+   file with `rollout: overlap` deploys with no gap instead: `graphite-up` starts a second app
+   container beside the serving one, waits for its health check, points the route at it, confirms
+   through the `X-Graphite-Rollout` header that Traefik serves from it, and only then stops the old
+   one. On any failure the route goes back and the new container is removed. Only
+   `graphite-hub` uses it.
 5. **Deploy** points the hostname at the VPS: a DNS-only A record, or proxied through
    Cloudflare when the values set `PROXIED=true`, as the apex and the console do.
 
@@ -118,7 +124,10 @@ new uploads. Its build comes from the deployment file's `source`.
 `edge/compose.yaml` runs Traefik on 80 and 443 with HTTP/3, redirecting HTTP, with certificates
 from Let's Encrypt through a Cloudflare DNS challenge (`CF_DNS_API_TOKEN`) and one route file per
 project from `/srv/graphite/edge/routes/`; and Sablier, which no route uses at present. `edge/agent.yml`
-is the route to the deploy agent.
+is the route to the deploy agent. A generated route checks the deployment file's health path every
+5 s with a 3 s timeout when its service has a Docker health check, and gives a failed request 2
+attempts. Traefik writes a JSON access log of every response from 500 to 599, every retried request and
+every request over 2 s.
 
 `edge/backup.yaml` runs `backup.py` as its own compose project. Every day at 03:00 UTC, or on
 the schedule set on the console's Backups page, it dumps every container labelled
@@ -129,6 +138,23 @@ Each archive is reopened and verified after it is written: checksums, `pg_restor
 `PRAGMA integrity_check` on every SQLite copy, every tar listed to its end. A failed check marks
 the archive failed and raises a console alert. Archives are kept 14 days. The console orders runs,
 verifications and restores through files under `.requests/`.
+
+A verified archive is also copied off the VPS to the Cloudflare R2 bucket in `R2_BUCKET`,
+encrypted with AES-256-GCM under `BACKUP_ENCRYPTION_KEY` before it leaves, as
+`<project>/<stamp>.tar.enc`; copies older than 30 days are deleted after each upload. The five
+settings (`R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
+`BACKUP_ENCRYPTION_KEY`) live in `/etc/graphite/backup.env`. With none of them set nothing is sent;
+with some missing, or when the upload fails, the archive is marked failed and alerts. Keep a copy of
+the encryption key off the VPS: without it the copies cannot be read. To restore from R2, on the VPS
+or any machine with Docker and the env file:
+
+```sh
+docker run --rm --env-file backup.env -v ./edge/backup.py:/app/backup.py:ro python:3.14-alpine \
+  python /app/backup.py fetch <project> [stamp]
+```
+
+It downloads the newest copy, or the one named, decrypts it and verifies it as above; exit code 0
+means the archive is sound. Rehearse it after every change to `backup.py`.
 
 ## Workflows
 
