@@ -240,7 +240,8 @@ def cipher(reader, writer, nonce, length, tag=None):
             library.EVP_CIPHER_CTX_ctrl(context, 0x11, TAG, tag)
         while length and (chunk := reader.read(min(1 << 20, length))):
             length -= len(chunk)
-            library.EVP_CipherUpdate(context, out, ctypes.byref(written), chunk, len(chunk))
+            if not library.EVP_CipherUpdate(context, out, ctypes.byref(written), chunk, len(chunk)):
+                raise RuntimeError("OpenSSL could not process the archive")
             writer.write(out[: written.value])
         if not library.EVP_CipherFinal_ex(context, out, ctypes.byref(written)):
             raise RuntimeError("the archive does not decrypt with this key, or it was altered")
