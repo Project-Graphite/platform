@@ -1,0 +1,17 @@
+name = "graphite-monitor"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["* * * * *"]
+
+[[kv_namespaces]]
+binding = "STATE"
+id = "a6c2137b1d4f434f836b6fc8081c98b2"
+
+[[send_email]]
+name = "MAIL"
+
+[vars]
+TARGETS = '["https://project-graphite.com/health/ready","https://console.project-graphite.com/","https://digital-to-physical.project-graphite.com/","https://graphite-tracker.project-graphite.com/","https://maat.project-graphite.com/","https://pixelpocket.project-graphite.com/","https://strata.project-graphite.com/"]'
+DOWN_AFTER = "2"
