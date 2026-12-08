@@ -90,8 +90,16 @@ def render(slug):
 def route(slug, config):
     deployment = entry(slug)
     retry = f"{slug}-retry"
-    for service in config["services"].values():
+    for name, service in config["services"].items():
         if slug in (((service.get("networks") or {}).get("edge") or {}).get("aliases") or []):
+            healthcheck = service.get("healthcheck") or {}
+            if deployment.get("rollout") == "overlap" and (
+                name != "app" or service.get("container_name")
+                or healthcheck.get("disable") or not healthcheck.get("test")
+                or healthcheck["test"][0] == "NONE"
+                or not deployment.get("health")
+            ):
+                raise ValueError(f"deploy/{slug}: overlap needs a health-checked app service without container_name")
             load_balancer = {"servers": [{"url": f"http://{slug}:{service['expose'][0]}"}]}
             if health := deployment.get("health"):
                 load_balancer["healthCheck"] = {"path": health, "interval": "5s", "timeout": "3s"}
@@ -181,7 +189,10 @@ def deploy_compose(slug):
     files = {"compose.yaml": flat, "values": env_file(env)}
     if folder.is_dir():
         files.update({f"files/{path.name}": read(path) for path in sorted(folder.iterdir())})
-    print(agent.send({"name": slug, "action": "up", "files": files, "route": route(slug, config), "require": secrets}))
+    print(agent.send({
+        "name": slug, "action": entry(slug).get("rollout", "up"),
+        "files": files, "route": route(slug, config), "require": secrets,
+    }))
     cloudflare.point_at_vps(env["HOST"], values(slug).get("PROXIED") == "true")
     print(f"Deployed {slug} at https://{env['HOST']}.")
 
