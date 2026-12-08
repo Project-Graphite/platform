@@ -1,0 +1,4 @@
+repo: project-graphite/graphite-tracker
+kind: compose
+host: graphite-tracker.project-graphite.com
+health: /api/v1/health

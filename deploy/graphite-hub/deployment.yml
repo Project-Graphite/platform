@@ -1,0 +1,5 @@
+repo: project-graphite/graphite-hub
+kind: compose
+host: project-graphite.com
+health: /health/ready
+rollout: overlap

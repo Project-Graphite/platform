@@ -16,7 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / "deploy"
 EDGE = ROOT / "edge"
 DEPLOY_HOST = "deploy.project-graphite.com"
-CHANGE = re.compile(r"^(?:deploy|projects)/([a-z0-9-]+)(?:/|[.]yml$)")
+CHANGE = re.compile(r"^deploy/([a-z0-9-]+)/")
 REQUIRED = re.compile(r"(?<![$])[$][{]([A-Z_][A-Z0-9_]*):?[?]")
 LINE = re.compile(r"^([A-Z_][A-Z0-9_]*)=(.*)$")
 
@@ -26,7 +26,7 @@ def read(path):
 
 
 def entry(slug):
-    path = ROOT / "projects" / f"{slug}.yml"
+    path = DEPLOY / slug / "deployment.yml"
     return yaml.safe_load(read(path)) if path.exists() else None
 
 
@@ -50,7 +50,7 @@ def compose_project(slug):
 
 
 def environment(slug):
-    return {**values(slug), "PROJECT": slug, "HOST": entry(slug)["deploy"]["host"]}
+    return {**values(slug), "PROJECT": slug, "HOST": entry(slug)["host"]}
 
 
 def env_file(pairs):
@@ -88,13 +88,26 @@ def render(slug):
 
 
 def route(slug, config):
-    host = entry(slug)["deploy"]["host"]
-    for service in config["services"].values():
+    deployment = entry(slug)
+    retry = f"{slug}-retry"
+    for name, service in config["services"].items():
         if slug in (((service.get("networks") or {}).get("edge") or {}).get("aliases") or []):
+            healthcheck = service.get("healthcheck") or {}
+            if deployment.get("rollout") == "overlap" and (
+                name != "app" or service.get("container_name")
+                or healthcheck.get("disable") or not healthcheck.get("test")
+                or healthcheck["test"][0] == "NONE"
+                or not deployment.get("health")
+            ):
+                raise ValueError(f"deploy/{slug}: overlap needs a health-checked app service without container_name")
+            load_balancer = {"servers": [{"url": f"http://{slug}:{service['expose'][0]}"}]}
+            if health := deployment.get("health"):
+                load_balancer["healthCheck"] = {"path": health, "interval": "5s", "timeout": "3s"}
             return json.dumps({
                 "http": {
-                    "routers": {slug: {"rule": f"Host(`{host}`)", "entryPoints": ["websecure"], "service": slug, "tls": {"certResolver": "letsencrypt"}}},
-                    "services": {slug: {"loadBalancer": {"servers": [{"url": f"http://{slug}:{service['expose'][0]}"}]}}},
+                    "routers": {slug: {"rule": f"Host(`{deployment['host']}`)", "entryPoints": ["websecure"], "service": slug, "tls": {"certResolver": "letsencrypt"}, "middlewares": [retry]}},
+                    "services": {slug: {"loadBalancer": load_balancer}},
+                    "middlewares": {retry: {"retry": {"attempts": 2, "initialInterval": "100ms"}}},
                 }
             }, indent=2)
     raise ValueError(f"deploy/{slug}: no service joins the edge network as {slug}")
@@ -131,12 +144,13 @@ def changes(before):
 
 def plan():
     project = os.environ.get("PROJECT", "")
+    before = os.environ.get("BEFORE", "")
     everything = projects()
     if project:
         chosen = everything if project == "all" else [] if project == "edge" else [project]
         edge = project in ("all", "edge")
     else:
-        changed = changes(os.environ.get("BEFORE", ""))
+        changed = changes(before)
         if changed is None:
             chosen, edge = everything, True
         else:
@@ -147,8 +161,12 @@ def plan():
 
     compose_projects, pages, down = [], [], []
     for slug in chosen:
-        registered = entry(slug)
-        kind = registered["deploy"]["kind"] if registered else None
+        deployment = entry(slug)
+        if deployment is None and not project and not (DEPLOY / slug).is_dir():
+            path = f"deploy/{slug}/deployment.yml"
+            if git("ls-tree", "--name-only", before, "--", path):
+                deployment = yaml.safe_load(git("show", f"{before}:{path}"))
+        kind = deployment["kind"] if deployment else None
         if not (DEPLOY / slug).is_dir() or values(slug).get("ENABLED") == "false":
             if kind == "compose":
                 down.append(slug)
@@ -171,7 +189,10 @@ def deploy_compose(slug):
     files = {"compose.yaml": flat, "values": env_file(env)}
     if folder.is_dir():
         files.update({f"files/{path.name}": read(path) for path in sorted(folder.iterdir())})
-    print(agent.send({"name": slug, "action": "up", "files": files, "route": route(slug, config), "require": secrets}))
+    print(agent.send({
+        "name": slug, "action": entry(slug).get("rollout", "up"),
+        "files": files, "route": route(slug, config), "require": secrets,
+    }))
     cloudflare.point_at_vps(env["HOST"], values(slug).get("PROXIED") == "true")
     print(f"Deployed {slug} at https://{env['HOST']}.")
 
@@ -215,11 +236,11 @@ def apply():
 
 
 def pages_info(slug):
-    registered = entry(slug)
+    deployment = entry(slug)
     tag = values(slug).get("IMAGE_TAG")
     if not tag:
         sys.exit(f"error: {slug} has no IMAGE_TAG in deploy/{slug}/values; push to its main branch")
-    repository, source = registered["repo"], registered["deploy"]["source"]
+    repository, source = deployment["repo"], deployment["source"]
     commit = github(f"/repos/{repository}/commits/{tag.removeprefix('sha-')}")["sha"]
     print(f"repository={repository}")
     print(f"commit={commit}")
@@ -229,21 +250,21 @@ def pages_info(slug):
 
 
 def pages_site(slug):
-    cloudflare.pages_site(slug, entry(slug)["deploy"]["host"])
+    cloudflare.pages_site(slug, entry(slug)["host"])
 
 
 def check():
     problems = []
     for slug in projects():
-        registered = entry(slug)
-        kind = registered["deploy"]["kind"] if registered else None
+        deployment = entry(slug)
+        kind = deployment["kind"] if deployment else None
         try:
             if kind == "pages":
                 problems.extend(f"deploy/{slug}/values: {name} is not used by a Pages site" for name in set(values(slug)) - {"IMAGE_TAG", "ENABLED"})
             elif kind == "compose" and compose_project(slug):
                 route(slug, render(slug)[0])
             else:
-                problems.append(f"deploy/{slug}: needs compose.yaml and deploy.kind compose in projects/{slug}.yml, or deploy.kind pages")
+                problems.append(f"deploy/{slug}: needs compose.yaml and kind compose in deployment.yml, or kind pages")
         except ValueError as error:
             problems.append(str(error))
     for problem in problems:

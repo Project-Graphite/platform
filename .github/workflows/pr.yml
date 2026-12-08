@@ -22,7 +22,8 @@ jobs:
           client-id: ${{ secrets.PLATFORM_APP_CLIENT_ID }}
           private-key: ${{ secrets.PLATFORM_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-      - run: python scripts/validate.py
+      - name: Validate registry and deployment files
+        run: python scripts/validate.py
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
 
