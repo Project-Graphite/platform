@@ -113,12 +113,8 @@ def route(slug, config):
     raise ValueError(f"deploy/{slug}: no service joins the edge network as {slug}")
 
 
-def run(*command, capture=False):
-    return subprocess.run(command, check=True, text=True, capture_output=capture).stdout
-
-
 def git(*args):
-    return run("git", "-C", str(ROOT), *args, capture=True).strip()
+    return subprocess.run(["git", "-C", str(ROOT), *args], check=True, text=True, capture_output=True).stdout.strip()
 
 
 def github(path):
