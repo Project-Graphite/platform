@@ -1,5 +1,5 @@
 services:
-  frontend:
+  app:
     extends: {file: ../../shared/app.yaml, service: app}
     image: ghcr.io/project-graphite/maat/frontend:${IMAGE_TAG:?}
     healthcheck:
