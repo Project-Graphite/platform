@@ -1,7 +1,6 @@
 import http.client
 import json
 import os
-import socket
 import ssl
 import sys
 import time
