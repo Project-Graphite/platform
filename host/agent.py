@@ -264,6 +264,8 @@ def overlap(name, text):
         raise
     if len(containers) > 1:
         remove_apps([container for backend, container in containers.items() if backend != active])
+    if others := [service for service in run(*compose, "config", "--services", timeout=10, stdout_only=True).split() if service != "app"]:
+        print(run(*compose, "up", "-d", "--wait", "--wait-timeout", "300", "--remove-orphans", *others, timeout=330))
 
     switched = False
     try:
