@@ -4,7 +4,7 @@ services:
     image: ghcr.io/project-graphite/console/app:${IMAGE_TAG:?}
     environment:
       NODE_ENV: production
-      SSH_TARGET: ubuntu@135.125.254.59
+      SSH_TARGET: ubuntu@deploy.project-graphite.com
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:?}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:?}
       SESSION_SECRET: ${SESSION_SECRET:?}
