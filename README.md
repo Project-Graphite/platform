@@ -37,8 +37,9 @@ For a compose project, `deploy.py` renders `compose.yaml` with `docker compose c
 result, the values, the mounted files and the Traefik route to the deploy agent, signed with
 `DEPLOY_TOKEN`. The agent verifies the signature, refuses a compose file that asks for host access,
 waits if `/etc/graphite/<slug>.env` lacks a required secret, then runs `docker compose up -d --wait`
-and publishes the route. A deployment with `rollout: overlap` starts the new container beside the
-old one and switches only after it is healthy; only `graphite-hub` uses it. Deploy then points the
+and publishes the route. A deployment with `rollout: overlap` first updates every service other
+than `app`, then starts the new `app` container beside the old one and switches only after it is
+healthy; every compose project except `console` uses it. Deploy then points the
 host at the VPS in Cloudflare DNS, proxied when the values set `PROXIED=true`.
 
 A static site (`kind: pages`, only `digital-to-physical`) is built from its repository on Node 24

@@ -2,3 +2,4 @@ repo: project-graphite/strata
 kind: compose
 host: strata.project-graphite.com
 health: /api/v1/health
+rollout: overlap
