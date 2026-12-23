@@ -59,6 +59,7 @@ stay. Secret values never live here: they are entered in the console and reach t
 | `graphite-tracker` | `graphite-tracker` | graphite-tracker.project-graphite.com | compose |
 | `maat` | `Maat` | maat.project-graphite.com | compose |
 | `pixelpocket` | `pixelpocket` | pixelpocket.project-graphite.com | compose |
+| `duet` | `duet` | duet.project-graphite.com | compose |
 | `digital-to-physical` | `digital-to-physical` | digital-to-physical.project-graphite.com | pages |
 
 A project folder looks like this:
