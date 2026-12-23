@@ -2,6 +2,9 @@ services:
   app:
     extends: {file: ../../shared/app.yaml, service: app}
     image: ghcr.io/project-graphite/pixelpocket/frontend:${IMAGE_TAG:?}
+    environment:
+      FRONTEND_URL: https://${HOST}
+      CONTACT_EMAIL: projectgraphite.org@gmail.com
     healthcheck:
       test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:80/ || curl -fsS -o /dev/null http://127.0.0.1:80/"]
       start_period: 10s
