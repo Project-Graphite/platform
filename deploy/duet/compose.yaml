@@ -1,0 +1,23 @@
+services:
+  app:
+    extends: {file: ../../shared/app.yaml, service: app}
+    image: ghcr.io/project-graphite/duet/relay:${IMAGE_TAG:?}
+    environment:
+      HOST: ${HOST}
+      PORT: "3000"
+      MONTHLY_GB: ${MONTHLY_GB:-100}
+      SPEED_MBPS: ${SPEED_MBPS:-50}
+    read_only: true
+    cap_drop: [ALL]
+    healthcheck:
+      test: [CMD, wget, -qO-, http://127.0.0.1:3000/health]
+    volumes:
+      - data:/data
+    labels:
+      graphite.backup.volumes: data
+
+volumes:
+  data: {}
+
+networks:
+  edge: {external: true}

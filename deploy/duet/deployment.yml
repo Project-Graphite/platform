@@ -1,0 +1,4 @@
+repo: project-graphite/duet
+kind: compose
+host: duet.project-graphite.com
+health: /health
