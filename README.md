@@ -95,7 +95,7 @@ the budget in `deploy/host.yaml`. The **PR** workflow enforces these rules.
 ## Edge, backups and monitoring
 
 - `edge/` runs Traefik on ports 80 and 443 (certificates from Let's Encrypt through a Cloudflare DNS
-  challenge), Sablier, and the backup service.
+  challenge) and the backup service.
 - `edge/backup.py` runs daily at 03:00 UTC (or on the console's schedule). It dumps every container
   labelled `graphite.backup.postgres`, packs the volumes listed in `graphite.backup.volumes`,
   verifies each archive and keeps it 14 days. A verified archive is also encrypted with AES-256-GCM
@@ -153,7 +153,7 @@ To deploy by hand, run Actions → **Deploy** → Run workflow with a project sl
 | :--- | :--- |
 | `deploy/` | one folder per project, plus `host.yaml` (the VPS memory budget) |
 | `shared/` | service fragments every project extends |
-| `edge/` | Traefik, Sablier and the backup service |
+| `edge/` | Traefik and the backup service |
 | `host/` | VPS bootstrap and the deploy agent |
 | `monitor/` | the uptime Worker |
 | `schema/` | the JSON schema for `deployment.yml` |
