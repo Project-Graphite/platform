@@ -104,7 +104,7 @@ the budget in `deploy/host.yaml`. The **PR** workflow enforces these rules.
 ## Edge, backups and monitoring
 
 - `edge/` runs Traefik on ports 80 and 443, with certificates from Let's Encrypt through a Cloudflare
-  DNS challenge.
+  DNS challenge. It compresses text responses that an app sends uncompressed.
 - `backup/backup.py` runs daily at 03:00 UTC (or on the console's schedule). It dumps every container
   labelled `graphite.backup.postgres`, packs the volumes listed in `graphite.backup.volumes`,
   verifies each archive and keeps it 14 days. A verified archive is also encrypted with AES-256-GCM
@@ -140,8 +140,10 @@ sudo DEPLOY_TOKEN=<token> CF_DNS_API_TOKEN=<certificate token> sh bootstrap.sh
 ```
 
 The script writes both tokens under `/etc/graphite`, creates the `edge` network, installs the deploy
-agent as `graphite-agent.service` and starts the edge. Files in `host/` reach the VPS only this way,
-so run it again, without the tokens, after a change to them. It never touches a token it finds.
+agent as `graphite-agent.service` and starts the edge. It also keeps apps out of swap
+(`vm.swappiness = 10`) and turns off the system services a VPS has no use for. Files in `host/` reach
+the VPS only this way, so run it again, without the tokens, after a change to them. It never touches a
+token it finds.
 
 The agent is one file, `host/agent.py`. As a service it applies the signed requests; called as
 `/srv/graphite/bin/graphite-up <slug>` it applies again what is already on the VPS, which is what the

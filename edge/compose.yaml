@@ -17,6 +17,9 @@ services:
       - ./routes:/etc/traefik/routes:ro
       - letsencrypt:/letsencrypt
     networks: [edge]
+    sysctls:
+      net.ipv4.tcp_congestion_control: bbr
+      net.ipv4.tcp_slow_start_after_idle: 0
     restart: unless-stopped
     logging:
       driver: json-file

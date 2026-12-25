@@ -23,8 +23,7 @@ services:
     volumes: [/var/run/docker.sock:/var/run/docker.sock, data:/data, logs:/logs]
     labels: {graphite.backup.volumes: data}
     healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-      start_period: 10s
+      test: [CMD, bash, -c, "exec 3<>/dev/tcp/127.0.0.1/3000; printf 'GET /healthz HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; read -r _ status _ <&3; [ \"$$status\" = 200 ]"]
 
 volumes:
   data: {}

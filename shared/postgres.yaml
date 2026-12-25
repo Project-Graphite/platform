@@ -11,10 +11,8 @@ services:
     labels: {graphite.backup.postgres: "true"}
     healthcheck:
       test: [CMD-SHELL, "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 10s
-      retries: 10
     stop_grace_period: 30s
     deploy:
       resources:
-        limits: {cpus: "${POSTGRES_CPUS:-0.5}", memory: "${POSTGRES_MEMORY:-256M}"}
+        limits: {memory: "${POSTGRES_MEMORY:-256M}"}
         reservations: {memory: "${POSTGRES_RESERVE:-64M}"}

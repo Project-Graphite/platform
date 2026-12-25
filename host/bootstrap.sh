@@ -19,6 +19,10 @@ if [ ! -f /etc/graphite/agent.env ]; then
   umask 022
 fi
 
+echo 'vm.swappiness = 10' > /etc/sysctl.d/90-graphite.conf
+sysctl -q -p /etc/sysctl.d/90-graphite.conf
+systemctl mask --now ModemManager multipathd.socket multipathd udisks2 fwupd-refresh.timer fwupd
+
 source=$(mktemp -d)
 trap 'rm -rf "$source"' EXIT
 curl -fsSL "https://github.com/Project-Graphite/platform/archive/main.tar.gz" | tar -xz -C "$source" --strip-components=1

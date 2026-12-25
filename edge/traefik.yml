@@ -8,6 +8,8 @@ entryPoints:
           scheme: https
   websecure:
     address: ":443"
+    http:
+      middlewares: [compress@file]
     http3: {}
 
 certificatesResolvers:

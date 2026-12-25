@@ -4,8 +4,6 @@ services:
     image: ghcr.io/project-graphite/maat/frontend:${IMAGE_TAG:?}
     healthcheck:
       test: [CMD, wget, -qO, /dev/null, "http://127.0.0.1:8080/"]
-      start_period: 10s
-      start_interval: 2s
     depends_on:
       backend: {condition: service_healthy}
 
@@ -33,16 +31,14 @@ services:
       S3_ACCESS_KEY: maat-app
       S3_SECRET_KEY: ${S3_SECRET_KEY:?}
     healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:5000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-      start_period: 30s
-      start_interval: 3s
+      test: [CMD, wget, -qO, /dev/null, "http://127.0.0.1:5000/health"]
     depends_on:
       mongo: {condition: service_healthy}
       redis: {condition: service_healthy}
       minio-init: {condition: service_completed_successfully}
     deploy:
       resources:
-        limits: {cpus: "0.5", memory: 384M}
+        limits: {memory: 384M}
         reservations: {memory: 96M}
 
   worker:
@@ -74,7 +70,7 @@ services:
       redis: {condition: service_healthy}
     deploy:
       resources:
-        limits: {cpus: "0.5", memory: 256M}
+        limits: {memory: 256M}
         reservations: {memory: 48M}
 
   mongo:
@@ -93,13 +89,11 @@ services:
       - {source: mongo-backup, target: /mongo-backup.sh}
     healthcheck:
       test: [CMD-SHELL, "test -n \"$$(find /tmp/backup-ok -mmin -90)\""]
-      start_period: 60s
-      start_interval: 2s
     depends_on:
       mongo: {condition: service_healthy}
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 192M}
+        limits: {memory: 192M}
         reservations: {memory: 16M}
 
   redis:
@@ -118,22 +112,17 @@ services:
       - {source: redis-backup, target: /redis-backup.sh}
     healthcheck:
       test: [CMD-SHELL, "test -n \"$$(find /tmp/backup-ok -mmin -90)\""]
-      start_period: 60s
-      start_interval: 2s
     depends_on:
       redis: {condition: service_healthy}
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 160M}
+        limits: {memory: 160M}
         reservations: {memory: 8M}
 
   minio:
     extends: {file: ../../shared/minio.yaml, service: minio}
     image: cgr.dev/chainguard/minio@sha256:d88920d6a50bd0b088223b688be3b76c63e6205dbe494437f67ba1240ea12880
     labels: {graphite.backup.volumes: minio-data}
-    deploy:
-      resources:
-        limits: {cpus: "0.25"}
 
   minio-init:
     extends: {file: ../../shared/minio.yaml, service: minio-init}

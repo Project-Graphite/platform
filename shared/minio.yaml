@@ -18,8 +18,6 @@ services:
           printf 'GET /minio/health/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
           read -r status <&3
           [[ "$$status" == *" 200 "* ]]
-      interval: 10s
-      retries: 10
 
   # Runs once at startup (the minio-init service). Creates the bucket and a restricted
   # account for the Backend, so the app never uses MinIO's root credentials.
@@ -70,5 +68,5 @@ services:
       minio: {condition: service_healthy}
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 128M}
+        limits: {memory: 128M}
         reservations: !reset {}
