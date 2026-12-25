@@ -6,6 +6,10 @@ http:
       service: agent
       tls:
         certResolver: letsencrypt
+  middlewares:
+    compress:
+      compress:
+        includedContentTypes: [text/html, text/css, text/javascript, application/javascript, application/json, image/svg+xml]
   services:
     agent:
       loadBalancer:

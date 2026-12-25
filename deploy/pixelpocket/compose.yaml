@@ -7,7 +7,6 @@ services:
       CONTACT_EMAIL: projectgraphite.org@gmail.com
     healthcheck:
       test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:80/ || curl -fsS -o /dev/null http://127.0.0.1:80/"]
-      start_period: 10s
     depends_on:
       backend: {condition: service_healthy}
 
@@ -34,7 +33,6 @@ services:
       S3_SECRET_KEY: ${S3_SECRET_KEY:?}
     healthcheck:
       test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:5000/api/v1/users/session || curl -fsS -o /dev/null http://127.0.0.1:5000/api/v1/users/session"]
-      start_period: 20s
     depends_on:
       mongo: {condition: service_healthy}
       minio-init: {condition: service_completed_successfully}
