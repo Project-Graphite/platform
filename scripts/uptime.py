@@ -30,7 +30,7 @@ def check(host, path):
         certificate = connection.sock.getpeercert()
         connection.close()
     except (OSError, ssl.SSLError, http.client.HTTPException) as error:
-        return [f"unreachable: {error}"]
+        return [f"is unreachable: {error}"]
     problems = [f"answered HTTP {status}"] if status >= 500 else []
     days = (ssl.cert_time_to_seconds(certificate["notAfter"]) - time.time()) / 86400
     if days < CERT_DAYS:

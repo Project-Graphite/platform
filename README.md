@@ -19,7 +19,7 @@ small agent on the server does the rest.
 - Publishes static sites to Cloudflare Pages.
 - Creates the Cloudflare DNS record for each host.
 - Backs up databases and volumes every night, verifies them and copies them off the VPS, encrypted.
-- Watches every host from a Cloudflare Worker and from a scheduled GitHub workflow.
+- Watches every host from a scheduled GitHub workflow, and every one except `duet` from a Cloudflare Worker too.
 
 ## How it works
 
@@ -47,7 +47,7 @@ result, the values, the mounted files and the Traefik route to the deploy agent,
 waits if `/etc/graphite/<slug>.env` lacks a required secret, then runs `docker compose up -d --wait`
 and publishes the route. A deployment with `rollout: overlap` first updates every service other
 than `app`, then starts the new `app` container beside the old one and switches only after it is
-healthy; every compose project except `console` uses it. Deploy then points the
+healthy; every compose project except `console` and `duet` uses it. Deploy then points the
 host at the VPS in Cloudflare DNS, proxied when the values set `PROXIED=true`.
 
 A static site (`kind: pages`, only `digital-to-physical`) is built from its repository on Node 24
@@ -109,8 +109,8 @@ the budget in `deploy/host.yaml`. The **PR** workflow enforces these rules.
   verifies each archive and keeps it 14 days. A verified archive is also encrypted with AES-256-GCM
   and copied to a Cloudflare R2 bucket, where copies older than 30 days are deleted. Keep a copy of
   `BACKUP_ENCRYPTION_KEY` off the VPS; without it the copies cannot be read.
-- `monitor/` is `graphite-monitor`, a Cloudflare Worker that probes each host every minute and
-  emails `ALERTS_EMAIL` after two misses in a row, and again on recovery.
+- `monitor/` is `graphite-monitor`, a Cloudflare Worker that probes the hosts in its `TARGETS`
+  every minute and emails `ALERTS_EMAIL` after two misses in a row, and again on recovery.
 - The **Uptime** workflow probes every enabled host from GitHub every 10 minutes and opens or closes
   a `Down: <host>` issue.
 
