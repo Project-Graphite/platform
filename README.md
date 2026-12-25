@@ -39,16 +39,17 @@ flowchart LR
 
 A project's CI publishes `ghcr.io/project-graphite/<repo>/<service>:sha-<short>` and commits
 `IMAGE_TAG=sha-<short>` into `deploy/<slug>/values`. That push runs the **Deploy** workflow, which
-also runs on any push to `main` under `deploy/`, `edge/`, `host/` or `shared/`.
+also runs on any push to `main` under `deploy/`, `shared/`, `edge/` or `backup/`.
 
 For a compose project, `deploy.py` renders `compose.yaml` with `docker compose config` and sends the
-result, the values, the mounted files and the Traefik route to the deploy agent, signed with
-`DEPLOY_TOKEN`. The agent verifies the signature, refuses a compose file that asks for host access,
+result, the values, the mounted files and the host, port and health path to the deploy agent, signed
+with `DEPLOY_TOKEN`. The agent verifies the signature, refuses a compose file that asks for host access,
 waits if `/etc/graphite/<slug>.env` lacks a required secret, then runs `docker compose up -d --wait`
-and publishes the route. A deployment with `rollout: overlap` first updates every service other
+and writes the Traefik route. A deployment with `rollout: overlap` first updates every service other
 than `app`, then starts the new `app` container beside the old one and switches only after it is
 healthy; every compose project except `console` and `duet` uses it. Deploy then points the
-host at the VPS in Cloudflare DNS, proxied when the values set `PROXIED=true`.
+host at the VPS in Cloudflare DNS, proxied when the values set `PROXIED=true`. Services that mount
+files carry a digest of them as a label, so a changed file restarts them.
 
 A static site (`kind: pages`, only `digital-to-physical`) is built from its repository on Node 24
 and uploaded with `wrangler pages deploy`.
@@ -74,7 +75,7 @@ A project folder looks like this:
 
 ```
 deploy/strata/
-  deployment.yml  repository, kind, host, health path (schema/deployment.schema.json)
+  deployment.yml  repository, kind, host, health path (deploy/deployment.schema.json)
   compose.yaml    what runs, extending shared/
   values          IMAGE_TAG and only the settings that differ from a default
   files/          scripts its services mount, if any
@@ -95,16 +96,16 @@ networks:
   edge: {external: true}
 ```
 
-`shared/postgres.yaml`, `shared/redis.yaml` and `shared/redis-password.yaml` add PostgreSQL and
-Redis the same way. A compose file may not use `privileged`, `pid`, `ports`, `build`, `env_file`,
+`shared/postgres.yaml`, `shared/redis.yaml`, `shared/redis-password.yaml`, `shared/mongo.yaml` and
+`shared/minio.yaml` add PostgreSQL, Redis, MongoDB and MinIO the same way. A compose file may not use `privileged`, `pid`, `ports`, `build`, `env_file`,
 host paths or external volumes. Every service needs a memory limit, and the reservations must fit
 the budget in `deploy/host.yaml`. The **PR** workflow enforces these rules.
 
 ## Edge, backups and monitoring
 
-- `edge/` runs Traefik on ports 80 and 443 (certificates from Let's Encrypt through a Cloudflare DNS
-  challenge) and the backup service.
-- `edge/backup.py` runs daily at 03:00 UTC (or on the console's schedule). It dumps every container
+- `edge/` runs Traefik on ports 80 and 443, with certificates from Let's Encrypt through a Cloudflare
+  DNS challenge.
+- `backup/backup.py` runs daily at 03:00 UTC (or on the console's schedule). It dumps every container
   labelled `graphite.backup.postgres`, packs the volumes listed in `graphite.backup.volumes`,
   verifies each archive and keeps it 14 days. A verified archive is also encrypted with AES-256-GCM
   and copied to a Cloudflare R2 bucket, where copies older than 30 days are deleted. Keep a copy of
@@ -138,33 +139,35 @@ curl -fsSLO https://raw.githubusercontent.com/project-graphite/platform/main/hos
 sudo DEPLOY_TOKEN=<token> CF_DNS_API_TOKEN=<certificate token> sh bootstrap.sh
 ```
 
-The script creates the `deploy` user, the `/srv/graphite` folders, the `edge` network and
-`graphite-agent.service`, then starts the edge. Run it again to update the agent; files in `host/`
-reach the VPS only this way.
+The script writes both tokens under `/etc/graphite`, creates the `edge` network, installs the deploy
+agent as `graphite-agent.service` and starts the edge. Files in `host/` reach the VPS only this way,
+so run it again, without the tokens, after a change to them. It never touches a token it finds.
+
+The agent is one file, `host/agent.py`. As a service it applies the signed requests; called as
+`/srv/graphite/bin/graphite-up <slug>` it applies again what is already on the VPS, which is what the
+console's Redeploy does. Either way it reports the rollout to the Hub.
 
 ## Run the checks
 
 ```sh
 pip install pyyaml jsonschema
-python scripts/validate.py
-python scripts/deploy.py check
-python scripts/check-memory.py
-python scripts/check-values.py
+python scripts/check.py
 ```
 
-The three scripts after `validate.py` need Docker.
-To deploy by hand, run Actions → **Deploy** → Run workflow with a project slug, `edge` or `all`.
+It needs Docker.
+To deploy by hand, run Actions → **Deploy** → Run workflow with a project slug, `edge`, `backup` or
+`all`.
 
 ## Project layout
 
 | Folder | Holds |
 | :--- | :--- |
-| `deploy/` | one folder per project, plus `host.yaml` (the VPS memory budget) |
+| `deploy/` | one folder per project, `host.yaml` (the VPS memory budget) and the JSON schema for `deployment.yml` |
 | `shared/` | service fragments every project extends |
-| `edge/` | Traefik and the backup service |
+| `edge/` | Traefik, copied as it is to `/srv/graphite/edge` |
+| `backup/` | the backup service, copied as it is to `/srv/graphite/backup` |
 | `host/` | VPS bootstrap and the deploy agent |
 | `monitor/` | the uptime Worker |
-| `schema/` | the JSON schema for `deployment.yml` |
-| `scripts/` | deploy, validation and check scripts |
+| `scripts/` | what the workflows run: `deploy.py`, `check.py`, `uptime.py` |
 
 Part of [Project Graphite](https://project-graphite.com).

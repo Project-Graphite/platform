@@ -22,10 +22,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-      - run: pip install pyyaml
-      - run: python scripts/uptime.py
+      - run: python3 scripts/uptime.py
         env:
           GH_TOKEN: ${{ github.token }}

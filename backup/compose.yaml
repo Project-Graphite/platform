@@ -12,7 +12,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/lib/docker/volumes:/volumes
       - /var/lib/graphite/backups:/backups
-      - ./files/backup.py:/app/backup.py:ro
+      - ./backup.py:/app/backup.py:ro
     restart: unless-stopped
     logging:
       driver: json-file

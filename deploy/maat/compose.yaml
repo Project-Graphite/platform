@@ -78,25 +78,7 @@ services:
         reservations: {memory: 48M}
 
   mongo:
-    extends: {file: ../../shared/app.yaml, service: service}
-    image: mongo:7
-    command: [mongod, --wiredTigerCacheSizeGB, "0.25"]
-    environment:
-      MONGO_INITDB_ROOT_USERNAME: maat
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?}
-    volumes: [mongo-data:/data/db]
-    stop_grace_period: 30s
-    healthcheck:
-      test: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping').ok"]
-      interval: 5m
-      timeout: 10s
-      retries: 10
-      start_period: 2m
-      start_interval: 5s
-    deploy:
-      resources:
-        limits: {cpus: "0.5", memory: 512M}
-        reservations: {memory: 128M}
+    extends: {file: ../../shared/mongo.yaml, service: mongo}
 
   mongo-backup:
     extends: {file: ../../shared/app.yaml, service: service}
@@ -146,45 +128,16 @@ services:
         reservations: {memory: 8M}
 
   minio:
-    extends: {file: ../../shared/app.yaml, service: service}
+    extends: {file: ../../shared/minio.yaml, service: minio}
     image: cgr.dev/chainguard/minio@sha256:d88920d6a50bd0b088223b688be3b76c63e6205dbe494437f67ba1240ea12880
-    command: [server, /data]
-    environment:
-      MINIO_ROOT_USER: maat-admin
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
-    volumes: [minio-data:/data]
     labels: {graphite.backup.volumes: minio-data}
-    configs:
-      - {source: minio-healthcheck, target: /healthcheck.sh}
-    healthcheck:
-      test: [CMD, bash, /healthcheck.sh]
-      interval: 10s
-      retries: 10
     deploy:
       resources:
-        limits: {cpus: "0.25", memory: 256M}
-        reservations: {memory: 64M}
+        limits: {cpus: "0.25"}
 
   minio-init:
-    extends: {file: ../../shared/app.yaml, service: service}
+    extends: {file: ../../shared/minio.yaml, service: minio-init}
     image: cgr.dev/chainguard/minio-client@sha256:72f9978d415ea8294d78051fb3aee2fd258d449237633f77f100b5367bb5225d
-    entrypoint: [/bin/bash, /init.sh]
-    restart: "no"
-    environment:
-      MINIO_ROOT_USER: maat-admin
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
-      S3_BUCKET: maat
-      S3_ACCESS_KEY: maat-app
-      S3_SECRET_KEY: ${S3_SECRET_KEY:?}
-    configs:
-      - {source: minio-init, target: /init.sh}
-    healthcheck: !reset {}
-    depends_on:
-      minio: {condition: service_healthy}
-    deploy:
-      resources:
-        limits: {cpus: "0.25", memory: 128M}
-        reservations: !reset {}
 
 volumes:
   mongo-data: {}
@@ -197,8 +150,6 @@ configs:
   judge-start: {file: ./files/judge-start.sh}
   mongo-backup: {file: ./files/mongo-backup.sh}
   redis-backup: {file: ./files/redis-backup.sh}
-  minio-healthcheck: {file: ./files/minio-healthcheck.sh}
-  minio-init: {file: ./files/minio-init.sh}
 
 networks:
   edge: {external: true}

@@ -8,7 +8,7 @@ concurrency:
 
 jobs:
   deployments:
-    name: Deployment files
+    name: Deployments
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -16,21 +16,7 @@ jobs:
         with:
           python-version: "3.14"
       - run: pip install pyyaml jsonschema
-      - name: Validate deployment files
-        run: python scripts/validate.py
-
-  deploy:
-    name: Deploy values
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-      - run: pip install pyyaml
-      - run: python scripts/deploy.py check
-      - run: python scripts/check-memory.py
-      - run: python scripts/check-values.py
+      - run: python scripts/check.py
 
   secrets:
     name: Secrets

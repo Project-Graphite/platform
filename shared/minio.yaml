@@ -1,0 +1,74 @@
+services:
+  minio:
+    extends: {file: app.yaml, service: service}
+    command: [server, /data]
+    environment:
+      MINIO_ROOT_USER: ${PROJECT}-admin
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+    volumes: [minio-data:/data]
+    healthcheck:
+      # The MinIO image has no curl, wget or grep, so this asks the health endpoint
+      # over bash's /dev/tcp and checks the status line with bash itself
+      test:
+        - CMD
+        - bash
+        - -c
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/9000
+          printf 'GET /minio/health/live HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          read -r status <&3
+          [[ "$$status" == *" 200 "* ]]
+      interval: 10s
+      retries: 10
+
+  # Runs once at startup (the minio-init service). Creates the bucket and a restricted
+  # account for the Backend, so the app never uses MinIO's root credentials.
+  minio-init:
+    extends: {file: app.yaml, service: service}
+    entrypoint: [/bin/bash, -euo, pipefail, -c]
+    command:
+      - |
+        export MC_CONFIG_DIR=/tmp/.mc
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null
+
+        mc mb --ignore-existing "local/$$S3_BUCKET"
+        # Nothing in the bucket is public: every file goes through the Backend's access checks
+        mc anonymous set none "local/$$S3_BUCKET"
+
+        cat > /tmp/policy.json <<POLICY
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+              "Resource": ["arn:aws:s3:::$$S3_BUCKET"]
+            },
+            {
+              "Effect": "Allow",
+              "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+              "Resource": ["arn:aws:s3:::$$S3_BUCKET/*"]
+            }
+          ]
+        }
+        POLICY
+
+        mc admin user add local "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY"
+        mc admin policy create local "$$S3_ACCESS_KEY" /tmp/policy.json
+        mc admin policy attach local "$$S3_ACCESS_KEY" --user "$$S3_ACCESS_KEY" 2>/dev/null || true
+
+        echo "MinIO is ready: bucket '$$S3_BUCKET', app user '$$S3_ACCESS_KEY'."
+    restart: "no"
+    environment:
+      MINIO_ROOT_USER: ${PROJECT}-admin
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?}
+      S3_BUCKET: ${PROJECT}
+      S3_ACCESS_KEY: ${PROJECT}-app
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?}
+    healthcheck: !reset {}
+    depends_on:
+      minio: {condition: service_healthy}
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 128M}
+        reservations: !reset {}
