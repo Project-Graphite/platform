@@ -1,7 +1,15 @@
-# platform
+<p align="center"><img src=".images/icon.png" width="96" alt="platform"></p>
 
-The control plane for Project Graphite: which projects exist, where each one runs, and how it gets
-there. Every deployment happens from this repository. It has no UI.
+<h1 align="center">platform</h1>
+
+<p align="center">Every Project Graphite deployment happens from this repository.<br>A deploy is a merge, and a rollback is one line.</p>
+
+I started on a hosting dashboard. It worked, but I was clicking around without understanding my own production. After 26
+days I wiped the server and wrote the deploy path myself, and this is it. The pull request said, in bold, that nothing
+had been run against the real server yet. I merged it anyway and found out. It has done the deploying ever since.
+
+It has no page of its own to look at. It says which projects exist, where each one runs and how it gets there, and a
+small agent on the server does the rest.
 
 ## What it does
 
