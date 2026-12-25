@@ -2,12 +2,10 @@ import http.client
 import json
 import os
 import ssl
-import sys
+import subprocess
 import time
-import urllib.error
-import urllib.request
 
-from deploy import DEPLOY_HOST, entry, projects, values
+from deploy import AGENT_HOST, entry, projects, values
 
 LABEL = "alert"
 CERT_DAYS = 14
@@ -16,10 +14,9 @@ RETRY_SECONDS = 30
 
 def targets():
     for slug in projects():
-        deploy = entry(slug) or {}
-        if deploy.get("kind") in ("compose", "pages") and values(slug).get("ENABLED") != "false":
-            yield deploy["host"], "/"
-    yield DEPLOY_HOST, "/healthz"
+        if values(slug).get("ENABLED") != "false":
+            yield entry(slug)["host"], "/"
+    yield AGENT_HOST, "/healthz"
 
 
 def check(host, path):
@@ -29,7 +26,7 @@ def check(host, path):
         status = connection.getresponse().status
         certificate = connection.sock.getpeercert()
         connection.close()
-    except (OSError, ssl.SSLError, http.client.HTTPException) as error:
+    except (OSError, http.client.HTTPException) as error:
         return [f"is unreachable: {error}"]
     problems = [f"answered HTTP {status}"] if status >= 500 else []
     days = (ssl.cert_time_to_seconds(certificate["notAfter"]) - time.time()) / 86400
@@ -38,19 +35,8 @@ def check(host, path):
     return problems
 
 
-def github(method, path, body=None):
-    request = urllib.request.Request(
-        f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}{path}",
-        method=method,
-        data=None if body is None else json.dumps(body).encode(),
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
-            "User-Agent": "project-graphite-uptime",
-        },
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+def gh(*args):
+    return subprocess.run(["gh", *args], check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
 def main():
@@ -63,33 +49,20 @@ def main():
         results[host] = problems
         print(f"{host}: {'; '.join(problems) or 'up'}")
 
-    try:
-        github("POST", "/labels", {"name": LABEL, "color": "b60205", "description": "Raised by Uptime or the console"})
-    except urllib.error.HTTPError as error:
-        if error.code != 422:
-            raise
-    open_issues = {
-        issue["title"]: issue
-        for issue in github("GET", f"/issues?labels={LABEL}&state=open&per_page=100")
-        if "pull_request" not in issue
-    }
+    gh("label", "create", LABEL, "--color", "b60205", "--description", "Raised by Uptime or the console", "--force")
+    issues = json.loads(gh("issue", "list", "--label", LABEL, "--limit", "100", "--json", "number,title"))
+    numbers = {issue["title"]: str(issue["number"]) for issue in issues}
     run = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     for host, problems in results.items():
         title = f"Down: {host}"
-        issue = open_issues.get(title)
-        if problems and not issue:
-            github("POST", "/issues", {
-                "title": title,
-                "labels": [LABEL],
-                "body": f"`https://{host}` {' and '.join(problems)}, checked twice from GitHub Actions.\n\n{run}",
-            })
+        if problems and title not in numbers:
+            body = f"`https://{host}` {' and '.join(problems)}, checked twice from GitHub Actions.\n\n{run}"
+            gh("issue", "create", "--title", title, "--label", LABEL, "--body", body)
             print(f"Opened an issue for {host}.")
-        elif not problems and issue:
-            github("POST", f"/issues/{issue['number']}/comments", {"body": f"Back up.\n\n{run}"})
-            github("PATCH", f"/issues/{issue['number']}", {"state": "closed", "state_reason": "completed"})
+        elif not problems and title in numbers:
+            gh("issue", "close", numbers[title], "--comment", f"Back up.\n\n{run}")
             print(f"Closed the issue for {host}.")
-    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

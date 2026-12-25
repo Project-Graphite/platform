@@ -1,0 +1,21 @@
+services:
+  mongo:
+    extends: {file: app.yaml, service: service}
+    image: mongo:7
+    command: [mongod, --wiredTigerCacheSizeGB, "0.25"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${PROJECT}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?}
+    volumes: [mongo-data:/data/db]
+    stop_grace_period: 30s
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "db.adminCommand('ping').ok"]
+      interval: 5m
+      timeout: 10s
+      retries: 10
+      start_period: 2m
+      start_interval: 5s
+    deploy:
+      resources:
+        limits: {memory: 512M}
+        reservations: {memory: 128M}

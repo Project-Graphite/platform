@@ -4,14 +4,14 @@ on:
   push:
     branches: [main]
     paths:
+      - backup/**
       - deploy/**
       - edge/**
-      - host/**
       - shared/**
   workflow_dispatch:
     inputs:
       project:
-        description: Project slug, edge, or all
+        description: Project slug, edge, backup or all
         required: true
         default: all
 
@@ -55,12 +55,8 @@ jobs:
             printf '%s\n' "$files" "$lines"
             exit 1
           fi
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-      - run: pip install pyyaml
       - id: plan
-        run: python scripts/deploy.py plan | tee -a "$GITHUB_OUTPUT"
+        run: python3 scripts/deploy.py plan | tee -a "$GITHUB_OUTPUT"
 
   vps:
     name: VPS
@@ -72,11 +68,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-      - run: pip install pyyaml
-      - run: python scripts/deploy.py apply
+      - run: python3 scripts/deploy.py apply
         env:
           DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -92,15 +84,11 @@ jobs:
         project: ${{ fromJSON(needs.plan.outputs.pages) }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-      - run: pip install pyyaml
       - id: site
         env:
           GH_TOKEN: ${{ github.token }}
           SITE: ${{ matrix.project }}
-        run: python scripts/deploy.py pages-info "$SITE" | tee -a "$GITHUB_OUTPUT"
+        run: python3 scripts/deploy.py pages-info "$SITE" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           repository: ${{ steps.site.outputs.repository }}
@@ -137,10 +125,6 @@ jobs:
         project: ${{ fromJSON(needs.plan.outputs.pages) }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-      - run: pip install pyyaml
       - uses: actions/download-artifact@v8
         with:
           name: ${{ matrix.project }}
@@ -149,5 +133,5 @@ jobs:
           SITE: ${{ matrix.project }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          python scripts/deploy.py pages-site "$SITE"
+          python3 scripts/deploy.py pages-site "$SITE"
           npx --yes wrangler@4.149.0 pages deploy dist --project-name "$SITE" --branch main

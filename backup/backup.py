@@ -1,4 +1,5 @@
 import _ssl
+import collections
 import contextlib
 import ctypes
 import datetime
@@ -190,16 +191,11 @@ def dump_postgres(container, target):
 
 
 def targets():
-    found = {}
+    found = collections.defaultdict(lambda: {"postgres": [], "volumes": set()})
     for container in docker("GET", filtered("/containers/json", label=["graphite.backup.postgres=true"])):
-        project = container["Labels"].get("com.docker.compose.project", "other")
-        found.setdefault(project, {"postgres": [], "volumes": []})["postgres"].append(container)
+        found[container["Labels"]["com.docker.compose.project"]]["postgres"].append(container)
     for container in docker("GET", filtered("/containers/json", label=["graphite.backup.volumes"])):
-        project = container["Labels"].get("com.docker.compose.project", "other")
-        volumes = found.setdefault(project, {"postgres": [], "volumes": []})["volumes"]
-        for name in filter(None, (part.strip() for part in container["Labels"]["graphite.backup.volumes"].split(","))):
-            if all(volume["Name"] != f"{project}_{name}" for volume in volumes):
-                volumes.append({"Name": f"{project}_{name}", "Labels": {"com.docker.compose.volume": name}})
+        found[container["Labels"]["com.docker.compose.project"]]["volumes"].update(container["Labels"]["graphite.backup.volumes"].split(","))
     return found
 
 
@@ -355,17 +351,16 @@ def backup(project, found, now):
             manifest["items"].append({"path": name, "bytes": path.stat().st_size, "sha256": file_digest(path), **item})
 
         for container in found["postgres"]:
-            service = container["Labels"].get("com.docker.compose.service", container["Id"][:12])
+            service = container["Labels"]["com.docker.compose.service"]
             try:
                 dump_postgres(container, work / f"{service}.dump")
                 add(work / f"{service}.dump", f"postgres/{service}.dump", kind="postgres", service=service)
             except (RuntimeError, OSError, tarfile.TarError) as error:
                 errors.append(f"postgres {service}: {error}")
-        for volume in found["volumes"]:
-            name = (volume.get("Labels") or {}).get("com.docker.compose.volume", volume["Name"])
+        for name in sorted(found["volumes"]):
             try:
-                databases = pack_volume(VOLUMES / volume["Name"] / "_data", work / f"{name}.tar.gz", work)
-                add(work / f"{name}.tar.gz", f"volumes/{name}.tar.gz", kind="volume", volume=volume["Name"], sqlite=databases)
+                databases = pack_volume(VOLUMES / f"{project}_{name}" / "_data", work / f"{name}.tar.gz", work)
+                add(work / f"{name}.tar.gz", f"volumes/{name}.tar.gz", kind="volume", volume=f"{project}_{name}", sqlite=databases)
             except (OSError, sqlite3.Error, tarfile.TarError) as error:
                 errors.append(f"volume {name}: {error}")
         manifest["finished"] = datetime.datetime.now(datetime.UTC).isoformat()
@@ -425,7 +420,7 @@ def run(only=None):
     now = datetime.datetime.now(datetime.UTC)
     found = targets()
     if only is not None and only not in found:
-        raise RuntimeError(f"{only} has no container labelled graphite.backup.postgres and no volume labelled graphite.backup")
+        raise RuntimeError(f"{only} has no container labelled graphite.backup.postgres or graphite.backup.volumes")
     summaries = []
     for project, items in sorted(found.items()):
         if only is not None and project != only:
