@@ -4,12 +4,7 @@
 
 <p align="center">Every Project Graphite deployment happens from this repository.<br>A deploy is a merge, and a rollback is one line.</p>
 
-I started on a hosting dashboard. It worked, but I was clicking around without understanding my own production. After 26
-days I wiped the server and wrote the deploy path myself, and this is it. The pull request said, in bold, that nothing
-had been run against the real server yet. I merged it anyway and found out. It has done the deploying ever since.
-
-It has no page of its own to look at. It says which projects exist, where each one runs and how it gets there, and a
-small agent on the server does the rest.
+Each project has a deployment folder that defines where and how it runs. The deploy agent on the VPS applies changes for containerised projects.
 
 ## What it does
 
@@ -41,15 +36,14 @@ A project's CI publishes `ghcr.io/project-graphite/<repo>/<service>:sha-<short>`
 `IMAGE_TAG=sha-<short>` into `deploy/<slug>/values`. That push runs the **Deploy** workflow, which
 also runs on any push to `main` under `deploy/`, `shared/`, `edge/` or `backup/`.
 
-For a compose project, `deploy.py` renders `compose.yaml` with `docker compose config` and sends the
-result, the values, the mounted files and the host, port and health path to the deploy agent, signed
-with `DEPLOY_TOKEN`. The agent verifies the signature, refuses a compose file that asks for host access,
-waits if `/etc/graphite/<slug>.env` lacks a required secret, then runs `docker compose up -d --wait`
-and writes the Traefik route. A deployment with `rollout: overlap` first updates every service other
-than `app`, then starts the new `app` container beside the old one and switches only after it is
-healthy; every compose project except `console` and `duet` uses it. Deploy then points the
-host at the VPS in Cloudflare DNS, proxied when the values set `PROXIED=true`. Services that mount
-files carry a digest of them as a label, so a changed file restarts them.
+For a Compose project, deployment follows these steps.
+
+1. `deploy.py` renders `compose.yaml` with `docker compose config`. It signs the result, values, mounted files, host, port and health path with `DEPLOY_TOKEN` and sends them to the deploy agent.
+2. The agent verifies the signature, rejects requests for host access and waits for required secrets in `/etc/graphite/<slug>.env`.
+3. It runs `docker compose up -d --wait` and writes the Traefik route. A digest label triggers a service restart when a mounted file changes.
+4. Deploy points the hostname at the VPS in Cloudflare DNS. `PROXIED=true` enables the proxy.
+
+With `rollout: overlap`, other services update first. The new `app` starts alongside the old one and takes over once healthy. All Compose projects except `console` and `duet` use this mode.
 
 A static site (`kind: pages`, only `digital-to-physical`) is built from its repository on Node 24
 and uploaded with `wrangler pages deploy`.
